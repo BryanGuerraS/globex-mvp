@@ -967,6 +967,21 @@ _COMPRA_ASISTIDA = re.compile(
     r"(?:pagu|pag)\w*\s+ustedes\s+(?:la compra|el producto))")
 _RECLAMO = re.compile(r"\b(?:reclamo|queja|dañad[oa]s?|danad[oa]s?|rot[oa]s?|roto|faltó|falto|faltan?|"
                       r"incomplet[oa]|perdid[oa]|no (?:me )?(?:llega|llegó|llego|aparece)|inaceptable)\b")
+# Reclamo sobre SU paquete ("en mi paquete faltó uno de los polos"): deriva aunque el LLM no lo marque (DRV-10),
+# salvo que sea hipotético ("¿qué pasa si mi paquete llega roto?")
+_RECLAMO_PROPIO = re.compile(r"\b(?:mis?\s+(?:paquetes?|pedidos?|compras?|env[ií]os?|cajas?|productos?|polos?|zapatillas?)|"
+                             r"me\s+lleg(?:o|ó)|me\s+(?:falt|vin)\w*)\b")
+_RECLAMO_HIPOTETICO = re.compile(r"(?:\bqu[eé] pasa si\b|\by si\b|\ben caso de\b|"
+                                 r"\bsi (?:mi|mis|el|la|los|las|un|una)\s+\w+\s+(?:lleg|vien|se\s|falt|est|sal))")
+
+
+def reclamo_concreto(texto: str) -> bool:
+    """Reclamo sobre un pedido propio y real (no una pregunta hipotética ni general)."""
+    t = texto.lower()
+    return bool(_RECLAMO.search(t) and _RECLAMO_PROPIO.search(t) and not _RECLAMO_HIPOTETICO.search(t)
+                and not _PREGUNTA_GENERAL.search(t))
+
+
 # Monto en USD por encima del tope del cálculo automático, dicho por el cliente (DRV-06)
 _MONTO_USD = re.compile(r"(?:usd|us\$|\$)\s*(\d[\d.,]*)|(\d[\d.,]*)\s*(?:usd|dólares|dolares|d[oó]lares americanos)",
                         re.IGNORECASE)
@@ -1321,6 +1336,8 @@ def ejecutar_herramienta(
                       for e in elegidas)
         # Un reclamo concreto deriva aunque la FAQ elegida no lo pida, si el LLM marcó derivar (DRV-10)
         if args.get("derivar") and not general and _RECLAMO.search(texto_consolidado.lower()):
+            siempre = True
+        if reclamo_concreto(texto_consolidado):  # su paquete llegó incompleto o dañado: lo ve un asesor
             siempre = True
         # Pedido explícito de compra asistida (guía §6, motivo 8): deriva elija la FAQ que elija (DER022)
         if not general and _COMPRA_ASISTIDA.search(texto_consolidado.lower()):

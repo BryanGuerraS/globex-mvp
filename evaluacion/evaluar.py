@@ -69,9 +69,13 @@ def _items_de(args: Dict) -> List[Dict]:
 def _coincide(item: Dict, esperado: Dict, args: Dict) -> bool:
     """Precio y peso del producto llamado contra lo esperado (el peso puede venir como total)."""
     try:
-        if "valor" in esperado and abs(float(item.get("precio_unitario_usd", item.get("valor_producto_usd")))
-                                       - float(esperado["valor"])) > 0.011:
-            return False
+        if "valor" in esperado:
+            unitario = float(item.get("precio_unitario_usd", item.get("valor_producto_usd")))
+            cantidad = int(item.get("cantidad") or 1)
+            # "2 pares, en total 180" vale como 180 x 1 o como 90 x 2: mismo precio total del producto
+            if min(abs(unitario - float(esperado["valor"])),
+                   abs(unitario * cantidad - float(esperado["valor"]))) > 0.011:
+                return False
         if "peso" in esperado:
             peso = item.get("peso_kg") if item.get("peso_kg") is not None else args.get("peso_total_kg")
             if abs(float(peso) - float(esperado["peso"])) > 0.011:

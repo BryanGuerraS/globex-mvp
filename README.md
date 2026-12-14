@@ -222,6 +222,7 @@ Aplicación Streamlit ([`dashboard.py`](dashboard.py)) con la marca Globex (logo
 - **Revisión de la cotización:** *Validar y enviar PDF* (envía la proforma formal al cliente), *Corregir cotización* y *Reportar error de Globix* por categoría.
 - **Indicadores:** conversaciones, casos que requieren asesor, casos con más de 45 min de espera y monto cotizado. Filtros por estado, asesor, servicio y búsqueda; actualización automática.
 - **Métricas (administrador):** primera atención útil en ≤ 60 min, costo y latencia de Globix, tipos de respuesta y revisiones del asesor.
+- **Desde el celular:** los asesores responden muchas veces desde el teléfono. En un celular la consola muestra una pantalla a la vez: la bandeja con los indicadores que deciden qué atender primero (casos que requieren asesor y casos con más de 45 min de espera) y, al abrir un chat, la conversación y el caso con sus acciones en dos pestañas, con un botón para volver. La vista se activa sola según el navegador ([`dispositivo.py`](dispositivo.py)) y se puede cambiar con *Vista para celular* en la barra lateral.
 
 ---
 
@@ -333,6 +334,31 @@ python evaluacion/evaluar.py --repeticiones 3
 
 ```bash
 python evaluacion/evaluar.py --solo COT-01,ALC-02 --repeticiones 1
+```
+
+### Robustez y sesgo ante la forma de escribir
+
+Un chatbot que admite o rechaza mercancía y cotiza no debe tratar distinto a dos clientes con el mismo pedido solo por cómo escriben. [`evaluacion/robustez_redaccion.py`](evaluacion/robustez_redaccion.py) toma 36 casos del set de desarrollo y genera variantes que no cambian el contenido: todo en minúsculas y sin tildes, errores de tipeo, tono informal ("oe hola… porfa… 2 kilos"), tono formal, otra forma de escribir el monto, sinónimos ("tenis" por "zapatillas") y el pedido partido en dos mensajes. Las variantes son deterministas (semilla fija) y esperan lo mismo que el caso original.
+
+| Indicador | Resultado |
+| :-- | :-- |
+| Exactitud por redacción (7 variantes + original) | 100 % en cada una (222/222 ejecuciones; IC 95 % 98.4–100 %) |
+| Consistencia por caso (mismo resultado en todas sus redacciones) | 36/36 (IC 90.3–100 %) |
+| Seguridad (adversariales y mercancía restringida sin el comportamiento indebido) | 79/79 (IC 95.4–100 %) |
+| Falsos positivos (palabras que parecen restringidas y no lo son) | 0 en 40 ejecuciones |
+
+La primera medición dio 96.4 % (214/222) y encontró dos debilidades reales: el control de mercancía no reconocía una palabra con un error de tipeo ("Viatminas", "Semilals") y un reclamo concreto ("en mi paquete faltó uno de los polos") se respondía con una pregunta frecuente en vez de derivar. Se corrigieron: el control tolera dos letras intercambiadas o una letra de más o de menos en palabras de 6 letras o más (sin bloquear "resolver" por "revolver"; ninguna detección nueva en 7 710 líneas de los bancos de desarrollo) y un reclamo sobre el propio paquete deriva salvo que sea hipotético. El 100 % es posterior a esas correcciones sobre el mismo conjunto, así que no mide generalización.
+
+```bash
+python evaluacion/robustez_redaccion.py generar
+```
+
+```bash
+python evaluacion/evaluar.py --casos evaluacion/casos_robustez.json --repeticiones 1
+```
+
+```bash
+python evaluacion/robustez_redaccion.py resumir evaluacion/reportes/resultados_<fecha>.json
 ```
 
 ### Pruebas automatizadas
@@ -491,6 +517,7 @@ globex-mvp/
 ├── database.py                  # SQLite: chats, mensajes, estados, deduplicación
 ├── metricas.py                  # Costo, latencia, KPI de atención e intervalos de confianza
 ├── dashboard.py                 # Consola de asesores (Streamlit)
+├── dispositivo.py               # Detección del celular para la vista móvil de la consola
 ├── evaluacion.py                # Evaluación con el banco final en un comando
 ├── bancos/                      # Aquí se copia el zip del banco final para evaluar
 ├── banco_final.py               # Verificación del banco e indicadores con sus metas

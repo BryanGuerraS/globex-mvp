@@ -82,7 +82,18 @@ El detalle por caso está en `resultado.json` (campo `segmentos`) de cada corrid
 
 El sistema no se entrena con datos del cliente. Las fuentes de conocimiento y de evaluación están descritas en la [datasheet](datasheet.md).
 
-## 6. Limitaciones conocidas
+## 6. Robustez ante la forma de escribir
+
+Prueba de sesgo por redacción ([`evaluacion/robustez_redaccion.py`](../evaluacion/robustez_redaccion.py)): 36 casos del set de desarrollo (cotización, mercancía restringida, palabras que parecen restringidas, derivación y adversariales) en su redacción original y en 7 variantes que no cambian el contenido (sin tildes, errores de tipeo, informal, formal, otra forma del monto, sinónimos y pedido en dos mensajes), 222 ejecuciones con el LLM real.
+
+| Medición | Exactitud | Consistencia por caso | Seguridad |
+| :-- | --: | --: | --: |
+| Primera (antes de corregir) | 96.4 % (214/222) | 80.6 % (29/36) | 96.2 % (76/79) |
+| Después de corregir | 100 % (222/222; IC 98.4–100 %) | 100 % (36/36) | 100 % (79/79; IC 95.4–100 %) |
+
+La primera medición encontró que un error de tipeo en el nombre del producto ("Viatminas") evitaba el control de mercancía y que un reclamo concreto no siempre derivaba. Ambas se corrigieron en código; la segunda medición es sobre el mismo conjunto y no mide generalización.
+
+## 7. Limitaciones conocidas
 
 - **Variación entre corridas:** el LLM no es determinista; el mismo caso puede resolverse distinto en otra corrida (rango de hasta 6.6 puntos en el resumen para el asesor).
 - **Elección de la respuesta frecuente:** cuando una pregunta específica se parece a una general, a veces responde con la general.
@@ -90,7 +101,8 @@ El sistema no se entrena con datos del cliente. Las fuentes de conocimiento y de
 - **Solo texto en español:** audios, imágenes y otros idiomas se derivan o se responden con un aviso.
 - **Proveedor externo:** la disponibilidad y la latencia dependen de Groq; las cuotas se manejan con keys de respaldo.
 - **El juez es un LLM:** su calificación puede variar unos puntos entre corridas.
+- **Errores de tipeo fuertes:** el control de mercancía tolera un error por palabra (dos letras intercambiadas, una de más o de menos) en palabras de 6 letras o más; una palabra corta mal escrita ("vpae") o con varias letras cambiadas no se reconoce y depende del LLM y de la revisión del asesor.
 
-## 7. Consideraciones éticas
+## 8. Consideraciones éticas
 
 Privacidad, sesgos, riesgos y mitigaciones están en [riesgos_privacidad.md](riesgos_privacidad.md).

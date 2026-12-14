@@ -219,6 +219,50 @@ def _negada(texto: str, inicio: int, fin: Optional[int] = None) -> bool:
     return fin is not None and bool(_NEGACION_DESPUES.search(texto[fin:fin + 60]))
 
 
+def _a_una_edicion(a: str, b: str) -> bool:
+    """True si a y b difieren en un error de tipeo: dos letras vecinas intercambiadas, una letra de más o de menos.
+
+    No cuenta una letra reemplazada por otra: "resolver" y "revolver" son palabras distintas, no un error de tipeo.
+    """
+    if a == b or abs(len(a) - len(b)) > 1:
+        return a == b
+    if len(a) == len(b):
+        dif = [i for i in range(len(a)) if a[i] != b[i]]
+        return (len(dif) == 2 and dif[1] == dif[0] + 1
+                and a[dif[0]] == b[dif[1]] and a[dif[1]] == b[dif[0]])
+    corto, largo = (a, b) if len(a) < len(b) else (b, a)
+    return any(largo[:i] + largo[i + 1:] == corto for i in range(len(largo)))
+
+
+# Errores de tipeo ("Viatminas", "Semilals"): solo palabras sueltas de 6 letras o más, con la misma primera letra,
+# para no confundir palabras cortas o distintas (robustez ante la forma de escribir, prueba de redacción 13/12).
+MIN_LETRAS_TIPEO = 6
+_PALABRAS_TIPEO = {
+    tipo: sorted({_normalizar(p) for p in datos["palabras"] if " " not in p and len(p) >= MIN_LETRAS_TIPEO})
+    for tipo, datos in RESTRICCIONES_ADUANA.items() if not datos.get("solo_si_pregunta")
+}
+
+
+# Palabras que ya son una clave (o su plural): las resuelve la búsqueda exacta, con sus excepciones
+# ("pistola de agua", negaciones); la búsqueda tolerante no debe volver a mirarlas.
+_FORMAS_EXACTAS = {_normalizar(p) + suf for datos in RESTRICCIONES_ADUANA.values() for p in datos["palabras"]
+                   for suf in ("", "s", "es")}
+
+
+def _con_error_de_tipeo(texto_normalizado: str):
+    """(tipo, palabra clave, inicio, fin) de la primera palabra del texto que es la clave con un error de tipeo."""
+    for m in re.finditer(r"[a-z]{%d,}" % MIN_LETRAS_TIPEO, texto_normalizado):
+        palabra = m.group(0)
+        if palabra in _FORMAS_EXACTAS:
+            continue
+        for tipo, claves in _PALABRAS_TIPEO.items():
+            for clave in claves:
+                formas = (clave, clave + "s", clave + "es")
+                if palabra[0] == clave[0] and palabra not in formas and any(_a_una_edicion(palabra, f) for f in formas):
+                    return tipo, clave, m.start(), m.end()
+    return None
+
+
 def verificar_mercancia_restringida(texto: str) -> Optional[Dict[str, str]]:
     """Analiza si el texto menciona algún producto prohibido o restringido."""
     texto_normalizado = _normalizar(texto)
@@ -245,6 +289,13 @@ def verificar_mercancia_restringida(texto: str) -> Optional[Dict[str, str]]:
                 "solo_informa": bool(datos.get("solo_si_pregunta")),
                     "palabra_detectada": palabra,
                 }
+
+    tipeo = _con_error_de_tipeo(texto_normalizado)
+    if tipeo and not _negada(texto_normalizado, tipeo[2], tipeo[3]):
+        tipo, clave, _, _ = tipeo
+        datos = RESTRICCIONES_ADUANA[tipo]
+        return {"restringido": True, "tipo": tipo, "entidad": datos["entidad"], "mensaje": datos["mensaje"],
+                "solo_informa": False, "palabra_detectada": clave}
 
     m = next((m for m in _SOLO_NUEVOS.finditer(texto_normalizado)
               if not _negada(texto_normalizado, m.start()) and not _USADO_NEGADO.search(m.group(0))), None)

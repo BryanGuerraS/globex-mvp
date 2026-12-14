@@ -18,7 +18,7 @@
 
 | Sesgo | Efecto posible | Mitigación |
 | :-- | :-- | :-- |
-| Redacción del cliente (faltas de ortografía, jerga, mensajes partidos) | No entender la consulta | Búsqueda tolerante a faltas (trigramas), agrupación de mensajes de 5 s, texto sin tildes en el control de mercancía |
+| Redacción del cliente (faltas de ortografía, jerga, mensajes partidos, tono informal o formal) | Trato distinto para el mismo pedido: no detectar mercancía restringida o cotizar distinto | Búsqueda tolerante a faltas (trigramas), agrupación de mensajes de 5 s, control de mercancía sin tildes y tolerante a un error de tipeo por palabra. **Medido:** prueba de robustez con 7 variantes de redacción sobre 36 casos ([`evaluacion/robustez_redaccion.py`](../evaluacion/robustez_redaccion.py)): 222/222 con el mismo resultado esperado y 0 falsos positivos, después de corregir las 2 debilidades que encontró la primera medición (96.4 %) |
 | Productos poco comunes | Sin peso de referencia o mal clasificados | Se pide el peso al cliente; el control de mercancía revisa palabras completas y negaciones |
 | Clientes que escriben en otro idioma o por audio | Atención más pobre | Aviso de que se atiende por texto y registro para el asesor |
 | El juez es un LLM | Calificaciones con sesgo propio | Modelo de otra familia, temperatura 0, rúbrica explícita del equipo y validación con errores sembrados |

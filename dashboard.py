@@ -7,6 +7,9 @@ badges para estados, filtros en la barra lateral y navegación superior.
 La bandeja sigue el patrón lista + conversación + detalle de las consolas de
 atención (Intercom, HubSpot): a la izquierda los chats con su tiempo de espera,
 al centro la conversación y a la derecha los datos del lead y las acciones.
+
+En el celular (los asesores responden muchas veces desde el teléfono) se muestra una
+pantalla a la vez: la bandeja y, al abrir un chat, la conversación y el caso en pestañas.
 """
 
 from datetime import datetime
@@ -28,6 +31,7 @@ import httpx
 import pandas as pd
 import streamlit as st
 
+from dispositivo import es_movil_por_agente
 from metricas import CATEGORIAS_ERROR, REVISION_CORREGIDA, REVISION_ERROR, REVISION_VALIDADA
 
 load_dotenv()
@@ -48,8 +52,14 @@ st.set_page_config(
     page_title="Globex · Consola de asesores",
     page_icon=ICONO,
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="auto",  # abierta en computadora, cerrada en el celular
 )
+
+def _detectar_movil() -> bool:
+    try:
+        return es_movil_por_agente(st.context.headers.get("User-Agent", ""))
+    except Exception:
+        return False
 
 
 @st.cache_resource
@@ -82,6 +92,8 @@ PASOS_HAPPY_PATH = ["Contacto", "Consulta", "Cotización", "Derivación", "Cierr
 st.session_state.setdefault("autenticado", False)
 st.session_state.setdefault("usuario_actual", None)
 st.session_state.setdefault("chat_seleccionado", None)
+st.session_state.setdefault("vista_movil", _detectar_movil())
+st.session_state.setdefault("chat_abierto_movil", False)
 
 
 # ---------------------------------------------------------------- API
@@ -328,6 +340,9 @@ def barra_lateral() -> Dict:
         )
         st.space("small")
         auto = st.toggle("Actualizar automáticamente", value=True, help="Mensajes del chat abierto cada 5 s; bandeja, KPIs y detalle cada 15 s.")
+        st.toggle("Vista para celular", key="vista_movil",
+                  help="Una pantalla a la vez: bandeja y, al abrir un chat, conversación y caso en pestañas. "
+                       "Se activa sola en el teléfono.")
         st.caption(f"Backend: {BACKEND_URL.replace('https://', '')}")
     return {"busqueda": busqueda, "estado": estado, "asesor": asesor, "servicio": servicio, "auto": auto}
 
@@ -353,9 +368,14 @@ def filtrar(chats: List[Dict], f: Dict) -> List[Dict]:
     )
 
 
-def fila_kpis(chats: List[Dict]):
+def fila_kpis(chats: List[Dict], compacta: bool = False):
     requieren = [c for c in chats if c.get("estado") == "Listo para Asesor"]
     demorados = [c for c in requieren if (minutos_desde(c.get("ultimo_mensaje_cliente_at")) or 0) > 45]
+    if compacta:  # celular: solo lo que decide qué atender primero, en una fila
+        with st.container(horizontal=True):
+            st.metric("Requieren asesor", len(requieren), border=True)
+            st.metric("Esperan > 45 min", len(demorados), border=True)
+        return
     cotizado = sum(c.get("cotizacion_total") or 0 for c in chats)
     con_cotizacion = sum(1 for c in chats if c.get("cotizacion_total"))
     with st.container(horizontal=True):
@@ -367,9 +387,10 @@ def fila_kpis(chats: List[Dict]):
                   help=f"Suma de las cotizaciones emitidas ({con_cotizacion} chats).")
 
 
-def lista_chats(chats: List[Dict]):
+def lista_chats(chats: List[Dict], movil: bool = False):
     st.markdown(f"**Bandeja** · {len(chats)}")
-    with st.container(height=640, border=False, gap="small"):
+    # En el celular la lista usa el scroll de la página (sin un scroll interno dentro de otro)
+    with st.container(height="content" if movil else 640, border=False, gap="small"):
         if not chats:
             st.caption("No hay conversaciones con estos filtros.")
         for chat in chats:
@@ -384,6 +405,7 @@ def lista_chats(chats: List[Dict]):
                     width="stretch",
                 ):
                     st.session_state.chat_seleccionado = chat["chat_id"]
+                    st.session_state.chat_abierto_movil = True
                     st.rerun(scope="app")
                 st.markdown(f"{badges_chat(chat)} {badge_espera(minutos)}")
                 st.caption(f"{chat.get('servicio') or '—'} · {usd(chat.get('cotizacion_total'))}")
@@ -409,16 +431,17 @@ def burbuja(m: Dict, nombre_cliente: str):
             st.markdown(" ".join(f":gray-badge[{o}]" for o in opciones))
 
 
-def panel_conversacion(chat: Dict, auto: bool):
+def panel_conversacion(chat: Dict, auto: bool, movil: bool = False):
     nombre = nombre_mostrado(chat)
-    with st.container(horizontal=True, vertical_alignment="center"):
-        st.subheader(nombre)
-        st.markdown(badges_chat(chat))
-    st.caption(f"ID {chat['chat_id']}")
+    if not movil:  # en el celular el encabezado va sobre las pestañas
+        with st.container(horizontal=True, vertical_alignment="center"):
+            st.subheader(nombre)
+            st.markdown(badges_chat(chat))
+        st.caption(f"ID {chat['chat_id']}")
 
     @st.fragment(run_every=5 if auto else None)
     def mensajes():
-        with st.container(height=480, border=True):
+        with st.container(height=420 if movil else 480, border=True):
             msgs = fetch_messages(chat["chat_id"])
             if not msgs:
                 st.caption("Sin mensajes todavía.")
@@ -677,18 +700,43 @@ def estado_revision(chat_id: str) -> Optional[Dict]:
     return revs[-1] if revs else None
 
 
+def volver_a_bandeja():
+    st.session_state.chat_abierto_movil = False
+
+
+def bandeja_movil(chats: List[Dict], visibles: List[Dict], seleccionado: Optional[Dict], auto: bool):
+    """Celular: la bandeja o un chat abierto (conversación y caso en pestañas), nunca las tres columnas."""
+    if not st.session_state.chat_abierto_movil or seleccionado is None:
+        fila_kpis(chats, compacta=True)
+        lista_chats(visibles, movil=True)
+        return
+    st.button("Bandeja", icon=":material/arrow_back:", type="tertiary", on_click=volver_a_bandeja)
+    st.subheader(nombre_mostrado(seleccionado))
+    st.markdown(badges_chat(seleccionado))
+    conversacion, caso = st.tabs([":material/chat: Conversación", ":material/assignment: Caso y acciones"])
+    with conversacion:
+        panel_conversacion(seleccionado, auto, movil=True)
+    with caso:
+        panel_detalle(seleccionado)
+
+
 def pagina_bandeja():
     filtros = barra_lateral()
 
     @st.fragment(run_every=15 if filtros["auto"] else None)
     def bandeja():
         chats = fetch_chats()
-        fila_kpis(chats)
         avisar_casos_nuevos(chats)
         visibles = filtrar(chats, filtros)
-        if st.session_state.chat_seleccionado is None and visibles:
+        if not st.session_state.vista_movil:
+            fila_kpis(chats)
+        if st.session_state.chat_seleccionado is None and visibles and not st.session_state.vista_movil:
             st.session_state.chat_seleccionado = visibles[0]["chat_id"]
         seleccionado = next((c for c in chats if c["chat_id"] == st.session_state.chat_seleccionado), None)
+
+        if st.session_state.vista_movil:
+            bandeja_movil(chats, visibles, seleccionado, filtros["auto"])
+            return
 
         col_lista, col_chat, col_detalle = st.columns([1.1, 2.1, 1.3], gap="medium")
         with col_lista:

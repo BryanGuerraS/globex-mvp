@@ -63,3 +63,6 @@ Globex_Informe_y_Anexos_Actualizados_20261119.zip
 Globex_Entrega_Informe_y_Anexos/
 Globex_Entrega_Informe_y_Anexos.zip
 Globex_Entrega_Actualizada/
+
+# Configuración local del panel de vista previa (rutas de esta máquina)
+.claude/launch.json
