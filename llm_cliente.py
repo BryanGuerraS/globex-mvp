@@ -89,6 +89,25 @@ def leer_limite(error: Exception) -> Tuple[str, float]:
 # el viaje perdido del 429. Groq: x-ratelimit-remaining-tokens (por minuto) / -requests (por día) y
 # x-ratelimit-reset-*; Cerebras: los mismos con sufijo -minute / -day.
 MARGEN_TOKENS = 1.2  # se aparta la key si le quedan menos tokens que 1.2 × lo que usó la última llamada
+# Límites conocidos de antemano (18/12): con ellos el distribuidor cambia de key ANTES del 429. Se usa hasta el
+# 90 % del límite por minuto (9 de 10 solicitudes en Groq gratuito) y el resto queda de holgura.
+MARGEN_USO = 0.9
+DIA_S = 24 * 3600
+
+
+def limites_de(texto: Optional[str]) -> dict:
+    """'rpm=10,rpd=100,tpm=8000' -> {"rpm": 10, "rpd": 100, "tpm": 8000} (vacío o inválido -> {})."""
+    out = {}
+    for parte in (texto or "").replace(";", ",").split(","):
+        clave, _, valor = parte.partition("=")
+        clave = clave.strip().lower()
+        try:
+            numero = float(valor)
+        except ValueError:
+            continue
+        if clave in ("rpm", "rpd", "tpm") and numero > 0:
+            out[clave] = numero
+    return out
 
 
 def _cuota_de(headers) -> dict:
@@ -100,6 +119,11 @@ def _cuota_de(headers) -> dict:
     for clave, palabra in (("tokens", "token"), ("solicitudes", "request")):
         restantes = next((v for k, v in h.items() if k.startswith("x-ratelimit-remaining-" + palabra)), None)
         reinicio = next((v for k, v in h.items() if k.startswith("x-ratelimit-reset-" + palabra)), None)
+        limite = next((v for k, v in h.items() if k.startswith("x-ratelimit-limit-" + palabra)), None)
+        try:
+            out["limite_" + clave] = float(limite)
+        except (TypeError, ValueError):
+            pass
         try:
             restantes = float(restantes)
         except (TypeError, ValueError):
@@ -112,17 +136,26 @@ def _cuota_de(headers) -> dict:
 
 class ClienteGroqConRespaldo:
     def __init__(self, clientes: List[Tuple], reloj: Callable[[], float] = time.monotonic,
-                 dormir: Callable[[float], None] = time.sleep, reserva: int = 0):
+                 dormir: Callable[[float], None] = time.sleep, reserva: int = 0,
+                 limites: Optional[dict] = None, margen_uso: float = MARGEN_USO):
         """clientes: [(nombre, cliente_openai), ...] o [(nombre, cliente_openai, modelo), ...] en orden de
         preferencia. Con modelo, esa key usa su propio nombre de modelo (proveedores mezclados).
-        reserva: las últimas N keys (p. ej. la de pago) solo se usan si ninguna otra puede atender la llamada."""
+        reserva: las últimas N keys (p. ej. la de pago) solo se usan si ninguna otra puede atender la llamada.
+        limites: límites conocidos de cada key, {"rpm", "rpd", "tpm"}: un dict para todas o {nombre: dict}.
+        Con (nombre, cliente, modelo, limites) cada key trae los suyos (proveedores mezclados)."""
         self._modelos = {c[0]: c[2] for c in clientes if len(c) > 2 and c[2]}
+        comunes = limites if limites and not any(isinstance(v, dict) for v in limites.values()) else None
+        self._limites = {c[0]: dict((c[3] if len(c) > 3 and c[3] else None)
+                                    or (limites or {}).get(c[0]) or comunes or {}) for c in clientes}
+        self._margen_uso = margen_uso
         clientes = [(c[0], c[1]) for c in clientes]
         self._clientes = clientes
         self._reloj = reloj
         self._dormir = dormir
         self._pausado_hasta = {nombre: 0.0 for nombre, _ in clientes}
         self._solicitudes = {nombre: [] for nombre, _ in clientes}  # instantes de las del último minuto
+        self._solicitudes_dia = {nombre: [] for nombre, _ in clientes}  # instantes de las últimas 24 h
+        self._cuota_dia = {}  # nombre -> (solicitudes del día restantes según el proveedor, instante medido)
         self._rpm = {}  # solicitudes por minuto aprendidas de un 429 RPM (Groq no las informa en encabezados)
         self._ultimo_consumo = 0  # tokens de la última llamada: lo que hace falta para la siguiente
         self._candado = threading.Lock()
@@ -166,6 +199,12 @@ class ClienteGroqConRespaldo:
             ahora = self._reloj()
             if "tokens" in cuota:
                 self._cuota[nombre] = (cuota["tokens"][0], ahora, ahora + cuota["tokens"][1])
+            if "solicitudes" in cuota:  # en Groq son las del día (RPD)
+                self._cuota_dia[nombre] = (cuota["solicitudes"][0], ahora)
+            if cuota.get("limite_tokens") and nombre in self._limites:
+                self._limites[nombre].setdefault("tpm", cuota["limite_tokens"])
+            if cuota.get("limite_solicitudes") and nombre in self._limites:
+                self._limites[nombre].setdefault("rpd", cuota["limite_solicitudes"])
             necesita = self._ultimo_consumo * MARGEN_TOKENS
             if "tokens" in cuota and necesita and cuota["tokens"][0] < necesita:
                 self._pausado_hasta[nombre] = max(self._pausado_hasta.get(nombre, 0.0), ahora + cuota["tokens"][1])
@@ -196,19 +235,96 @@ class ClienteGroqConRespaldo:
         gastado_despues = sum(n for t, n in self._gasto[nombre] if t > medido_en)
         return restantes - gastado_despues
 
+    def limite_rpm(self, nombre) -> Optional[int]:
+        """Solicitudes por minuto que se le permiten a la key: el 90 % del límite conocido (mínimo 1) o el
+        aprendido de un 429."""
+        conocido = self._limites.get(nombre, {}).get("rpm")
+        if conocido:
+            return max(1, int(conocido * self._margen_uso))
+        return self._rpm.get(nombre)
+
+    def restantes_dia(self, nombre, ahora) -> float:
+        """Solicitudes que le quedan hoy: las que informó el proveedor menos las hechas después, o el límite
+        conocido menos las de las últimas 24 h (infinito si no se sabe)."""
+        self._solicitudes_dia[nombre] = [t for t in self._solicitudes_dia[nombre] if ahora - t < DIA_S]
+        medida = self._cuota_dia.get(nombre)
+        if medida:
+            restantes, medido_en = medida
+            return restantes - sum(1 for t in self._solicitudes_dia[nombre] if t > medido_en)
+        rpd = self._limites.get(nombre, {}).get("rpd")
+        return rpd - len(self._solicitudes_dia[nombre]) if rpd else float("inf")
+
+    def carga(self, nombre, necesita: int, ahora: float) -> Tuple[bool, float]:
+        """(cabe, carga) de la key si recibe esta llamada.
+
+        carga = la fracción más alta de sus límites que quedaría usada (minuto de solicitudes, minuto de tokens
+        y día de solicitudes). Elegir siempre la de menor carga reparte las llamadas en proporción a la cuota
+        de cada key: ninguna llega a su límite mientras otra tenga holgura."""
+        lim = self._limites.get(nombre, {})
+        fracciones = []
+        cabe = True
+        self._solicitudes[nombre] = [t for t in self._solicitudes[nombre] if ahora - t < 60]
+        rpm = self.limite_rpm(nombre)
+        if rpm:
+            hechas = len(self._solicitudes[nombre])
+            cabe = cabe and hechas + 1 <= rpm
+            fracciones.append((hechas + 1) / (lim.get("rpm") or rpm))
+        cap = self.capacidad(nombre, ahora)
+        if cap == float("inf") and lim.get("tpm"):
+            cap = lim["tpm"] - sum(n for _, n in self._gasto[nombre])
+        cabe = cabe and cap >= necesita
+        if lim.get("tpm") and cap != float("inf"):
+            fracciones.append((lim["tpm"] - cap + necesita) / lim["tpm"])
+        restantes = self.restantes_dia(nombre, ahora)
+        cabe = cabe and restantes >= 1
+        if lim.get("rpd") and restantes != float("inf"):
+            fracciones.append((lim["rpd"] - restantes + 1) / lim["rpd"])
+        return cabe, max(fracciones, default=0.0)
+
+    def espera_para_caber(self, nombre, necesita: int, ahora: float) -> float:
+        """Segundos hasta que la llamada quepa en los límites conocidos de la key (0 si ya cabe).
+
+        Con el límite conocido no hace falta probar y recibir un 429: se sabe cuándo sale del minuto la
+        solicitud o los tokens que sobran."""
+        lim = self._limites.get(nombre, {})
+        espera = 0.0
+        rpm = self.limite_rpm(nombre)
+        recientes = sorted(t for t in self._solicitudes[nombre] if ahora - t < 60)
+        if rpm and len(recientes) + 1 > rpm:
+            espera = max(espera, recientes[len(recientes) - rpm] + 60 - ahora)
+        medida = self._cuota.get(nombre)
+        if medida and ahora < medida[2] and self.capacidad(nombre, ahora) < necesita:
+            espera = max(espera, medida[2] - ahora)  # lo informó el proveedor: hasta su reinicio
+        elif lim.get("tpm") and not (medida and ahora < medida[2]):
+            if necesita > lim["tpm"]:
+                return float("inf")
+            gasto = sorted((t, n) for t, n in self._gasto[nombre] if ahora - t < 60)
+            total = sum(n for _, n in gasto)
+            for t, n in gasto:  # saca los consumos más antiguos hasta que la llamada quepa
+                if total + necesita <= lim["tpm"]:
+                    break
+                total -= n
+                espera = max(espera, t + 60 - ahora)
+        if self.restantes_dia(nombre, ahora) < 1:
+            dia = sorted(self._solicitudes_dia[nombre])
+            espera = max(espera, dia[0] + DIA_S - ahora if dia and nombre not in self._cuota_dia
+                         else PAUSA_POR_DEFECTO_S)
+        return max(espera, 0.0)
+
     def ordenar(self, candidatos, necesita: int, ahora: float, forzar: bool = False):
         """Orden en que conviene probar las keys para esta llamada.
 
-        1. Las de reserva al final. 2. Las que tienen espacio (tamaño, tokens y solicitudes del minuto) primero.
-        3. Entre ellas, la que más capacidad le queda. 4. A igual capacidad, la que lleva más tiempo sin usarse
-        (reparte la carga para que ninguna llegue al límite). 5. Por último, el orden configurado.
+        1. Las de reserva al final. 2. Las que tienen espacio (tamaño, solicitudes y tokens del minuto y
+        solicitudes del día, con los límites conocidos o aprendidos) primero. 3. Entre ellas, la de MENOR CARGA
+        (fracción de su límite más usado). 4. Luego la que más tokens le quedan. 5. A igual carga, la que lleva
+        más tiempo sin usarse. 6. Por último, el orden configurado.
         """
         def clave(item):
             nombre = item[0]
+            cabe, carga = self.carga(nombre, necesita, ahora)
             cap = self.capacidad(nombre, ahora)
-            cabe = cap >= necesita and not (self._rpm.get(nombre) and self._rpm_lleno(nombre, ahora))
-            return (nombre in self._reserva, not cabe, -min(cap, 1e12), self._ultimo_uso[nombre],
-                    self._orden_original[nombre])
+            return (nombre in self._reserva, not cabe, round(carga, 4), -min(cap, 1e12),
+                    self._ultimo_uso[nombre], self._orden_original[nombre])
 
         with self._candado:
             utiles = [c for c in candidatos if forzar or necesita < self._limite_tamano.get(c[0], float("inf"))]
@@ -230,10 +346,10 @@ class ClienteGroqConRespaldo:
                 self._chars_por_token = 0.8 * self._chars_por_token + 0.2 * max(1.5, min(6.0, chars / entrada))
 
     def _rpm_lleno(self, nombre, ahora) -> bool:
-        """La key ya hizo en el último minuto tantas solicitudes como su límite aprendido."""
+        """La key ya hizo en el último minuto tantas solicitudes como se le permiten (conocido o aprendido)."""
         recientes = [t for t in self._solicitudes[nombre] if ahora - t < 60]
         self._solicitudes[nombre] = recientes
-        limite = self._rpm.get(nombre)
+        limite = self.limite_rpm(nombre)
         return bool(limite) and len(recientes) >= limite
 
     def _probar(self, candidatos, kwargs, forzar=False, grandes=None):
@@ -248,11 +364,16 @@ class ClienteGroqConRespaldo:
                 continue
             inicio = self._reloj()
             with self._candado:
-                if not forzar and self._rpm_lleno(nombre, inicio):  # se adelanta al 429 por solicitudes por minuto
-                    self._pausado_hasta[nombre] = max(self._pausado_hasta[nombre],
-                                                      min(self._solicitudes[nombre]) + 60)
-                    continue
+                if not forzar:  # se adelanta al 429: con el límite conocido se sabe cuándo vuelve a caber
+                    espera = self.espera_para_caber(nombre, necesita, inicio)
+                    if espera == float("inf"):
+                        grandes.add(nombre)
+                        continue
+                    if espera > 0:
+                        self._pausado_hasta[nombre] = max(self._pausado_hasta[nombre], inicio + espera)
+                        continue
                 self._solicitudes[nombre].append(inicio)
+                self._solicitudes_dia[nombre].append(inicio)
                 self._ultimo_uso[nombre] = inicio  # al elegirla: las llamadas simultáneas van a otras keys
             try:
                 respuesta = self._llamar(cliente, {**kwargs, "model": self._modelos[nombre]}
@@ -328,24 +449,29 @@ def keys_de_respaldo(entorno, prefijo: str = "GROQ_API_KEY") -> List[str]:
     return [entorno.get(n) for n in nombres if entorno.get(n)]
 
 
-def crear_cliente_mixto(grupos: List[Tuple[str, List[str], str, str]]) -> ClienteGroqConRespaldo:
+def crear_cliente_mixto(grupos: List[Tuple]) -> ClienteGroqConRespaldo:
     """Varias keys de distintos proveedores en un solo cliente, en orden.
 
-    grupos: [(prefijo, keys, base_url, modelo), ...]; cada key usa el modelo de su proveedor.
+    grupos: [(prefijo, keys, base_url, modelo[, limites]), ...]; cada key usa el modelo y los límites de su
+    proveedor.
     """
     clientes = []
-    for prefijo, keys, base_url, modelo in grupos:
+    for grupo in grupos:
+        prefijo, keys, base_url, modelo = grupo[:4]
+        limites = grupo[4] if len(grupo) > 4 else None
         for i, k in enumerate([k for k in keys if k], 1):
-            clientes.append((f"{prefijo} {i}", OpenAI(api_key=k, base_url=base_url, max_retries=0), modelo))
+            clientes.append((f"{prefijo} {i}", OpenAI(api_key=k, base_url=base_url, max_retries=0), modelo,
+                             limites))
     return ClienteGroqConRespaldo(clientes)
 
 
 def crear_cliente(key_principal: Optional[str], respaldos: Optional[List[str]] = None,
-                  base_url: str = GROQ_BASE_URL, reserva: int = 0) -> ClienteGroqConRespaldo:
+                  base_url: str = GROQ_BASE_URL, reserva: int = 0,
+                  limites: Optional[dict] = None) -> ClienteGroqConRespaldo:
     """Envoltorio con la key principal y las de respaldo (si las hay), en orden."""
     keys = [("principal", key_principal)] + [
         (f"respaldo {i}", k) for i, k in enumerate([k for k in (respaldos or []) if k], 1)
     ]
     return ClienteGroqConRespaldo([
         (nombre, OpenAI(api_key=k, base_url=base_url, max_retries=0)) for nombre, k in keys if k
-    ], reserva=reserva)
+    ], reserva=reserva, limites=limites)

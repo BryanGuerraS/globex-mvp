@@ -19,7 +19,7 @@ from typing import Dict, List, Optional
 from dotenv import load_dotenv
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request, Response
 import httpx
-from llm_cliente import CEREBRAS_BASE_URL, GROQ_BASE_URL, crear_cliente, crear_cliente_mixto, keys_de_respaldo, tomar_espera_ms
+from llm_cliente import CEREBRAS_BASE_URL, GROQ_BASE_URL, crear_cliente, crear_cliente_mixto, keys_de_respaldo, limites_de, tomar_espera_ms
 
 # ✅ AHORA (Con todos los métodos necesarios):
 from database import (
@@ -101,14 +101,19 @@ app = FastAPI(title="Globex Atiende - Servidor Oficial Meta Cloud API")
 # siguiente key (llm_cliente.py).
 # LLM_PROVEEDOR=cerebras usa el mismo modelo en Cerebras (comparación de velocidad, 14/11); por defecto, Groq
 PROVEEDOR_LLM = os.getenv("LLM_PROVEEDOR", "groq").strip().lower()
+# Límites conocidos por key (18/12): el reparto cambia de key antes de llegar al límite (90 % por minuto).
+# Groq gratuito desde el 14/12: 10 solicitudes/min, 100/día y 8 000 tokens/min. Cerebras: se leen de sus
+# encabezados y del primer 429 (CEREBRAS_LIMITES para fijarlos, p. ej. "rpm=30,rpd=14400").
+LIMITES_GROQ = limites_de(os.getenv("GROQ_LIMITES", "rpm=10,rpd=100,tpm=8000"))
+LIMITES_CEREBRAS = limites_de(os.getenv("CEREBRAS_LIMITES", ""))
 if PROVEEDOR_LLM == "mixto":
     # Regresiones locales (decisión del usuario 16/11): keys de Groq y las GRATUITAS de Cerebras
     # (CEREBRAS_API_KEY_RESPALDO, _2...); nunca CEREBRAS_API_KEY, que en local es la de pago.
     client = crear_cliente_mixto([
         ("groq", [os.getenv("GROQ_API_KEY")] + keys_de_respaldo(os.environ, "GROQ_API_KEY"),
-         GROQ_BASE_URL, os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")),
+         GROQ_BASE_URL, os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"), LIMITES_GROQ),
         ("cerebras gratuita", keys_de_respaldo(os.environ, "CEREBRAS_API_KEY"), CEREBRAS_BASE_URL,
-         os.getenv("CEREBRAS_MODEL", "gpt-oss-120b")),
+         os.getenv("CEREBRAS_MODEL", "gpt-oss-120b"), LIMITES_CEREBRAS),
     ])
 # LLM_KEYS_RESERVA=N: las últimas N keys (p. ej. la de pago al final de la fila) solo se usan si ninguna otra
 # puede atender la llamada; el resto se reparte según la capacidad que le queda a cada una (llm_cliente.py)
@@ -117,9 +122,10 @@ if PROVEEDOR_LLM == "mixto":
     pass
 elif PROVEEDOR_LLM == "cerebras":
     client = crear_cliente(os.getenv("CEREBRAS_API_KEY"), keys_de_respaldo(os.environ, "CEREBRAS_API_KEY"),
-                           CEREBRAS_BASE_URL, reserva=KEYS_RESERVA)
+                           CEREBRAS_BASE_URL, reserva=KEYS_RESERVA, limites=LIMITES_CEREBRAS)
 else:
-    client = crear_cliente(os.getenv("GROQ_API_KEY"), keys_de_respaldo(os.environ), reserva=KEYS_RESERVA)
+    client = crear_cliente(os.getenv("GROQ_API_KEY"), keys_de_respaldo(os.environ), reserva=KEYS_RESERVA,
+                           limites=LIMITES_GROQ)
 MODEL = (os.getenv("CEREBRAS_MODEL", "gpt-oss-120b") if PROVEEDOR_LLM == "cerebras"
          else os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"))
 

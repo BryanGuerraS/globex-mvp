@@ -367,7 +367,8 @@ python evaluacion/robustez_redaccion.py resumir evaluacion/reportes/resultados_<
 
 [`llm_cliente.py`](llm_cliente.py) reparte las llamadas al LLM entre todas las keys para que el cliente no note que una se quedó sin cuota:
 
-- **Antes de cada llamada** ordena las keys: las de reserva (`LLM_KEYS_RESERVA`) al final; primero las que tienen espacio para esa llamada (tamaño estimado, tokens que le quedan en el minuto y solicitudes por minuto); entre ellas, la que más capacidad tiene y, a igual capacidad, la que lleva más tiempo sin usarse. Así la carga se reparte y ninguna llega al límite.
+- **Límites conocidos de antemano** (`GROQ_LIMITES`, por defecto `rpm=10,rpd=100,tpm=8000`, el plan gratuito de Groq desde el 14/12; `CEREBRAS_LIMITES` opcional): cada key se usa hasta el 90 % de su límite por minuto (9 de 10 solicitudes) y, con los tokens del minuto y las solicitudes del día, el reparto sabe cuándo una llamada ya no cabe. En vez de enviarla y recibir un 429, la manda a otra key o, si ninguna tiene espacio, espera exactamente hasta que salga del minuto la solicitud o los tokens que sobran.
+- **Antes de cada llamada** ordena las keys: las de reserva (`LLM_KEYS_RESERVA`) al final; primero las que tienen espacio para esa llamada; entre ellas, la de **menor carga**, es decir, la que tenga más baja la fracción usada de su límite más exigido (solicitudes del minuto, tokens del minuto o solicitudes del día). Así las llamadas se reparten en proporción a la cuota que le queda a cada key y ninguna llega a su límite mientras otra tenga holgura; a igual carga, va la que lleva más tiempo sin usarse.
 - **Se adelanta al límite:** lee los encabezados de cuota de cada respuesta (Groq y Cerebras) y aparta la key antes de que se le acabe; aprende el límite de solicitudes por minuto del primer 429 (Groq no lo informa).
 - **Si igual choca** (429), la misma llamada pasa al instante a la siguiente key. Las keys que agotaron la cuota del día no se vuelven a probar hasta que se liberan.
 - **Llamada demasiado grande** (413: no cabe en los 8 000 tokens por minuto de Groq gratuito): pasa a una key donde sí quepa y no vuelve a probar keys chicas con llamadas de ese tamaño; si no cabe en ninguna, Globix reintenta con los mensajes más recientes de la conversación en vez de responder con error.
@@ -461,6 +462,7 @@ Copiar `.env.example` a `.env` y completar:
 | :-- | :-- |
 | `GROQ_API_KEY`, `GROQ_MODEL` | Acceso al LLM (`GROQ_API_KEY_RESPALDO`, `_2`… como respaldo) |
 | `LLM_KEYS_RESERVA` | Opcional: las últimas N keys (p. ej. una de pago) solo se usan si ninguna otra puede atender la llamada |
+| `GROQ_LIMITES` / `CEREBRAS_LIMITES` | Opcional: límites por key para el reparto, p. ej. `rpm=10,rpd=100,tpm=8000` (Groq por defecto); si se pasa al plan de pago de Groq, actualizarlo |
 | `META_PHONE_NUMBER_ID`, `META_WABA_ID` | Línea y cuenta de WhatsApp Business |
 | `META_ACCESS_TOKEN` | Token permanente de usuario del sistema |
 | `META_VERIFY_TOKEN` | Token que se registra en Meta al configurar el webhook |

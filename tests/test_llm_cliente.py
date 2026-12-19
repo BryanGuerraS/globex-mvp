@@ -341,3 +341,85 @@ def test_keys_sin_cuota_del_dia_no_se_vuelven_a_probar():
         with pytest.raises(RateLimitError):
             c.create(model="m")
     assert [k.llamadas for k in keys] == [1, 1, 1, 1]  # un solo 429 por key, no uno por llamada
+
+
+def test_limites_de_texto():
+    from llm_cliente import limites_de
+    assert limites_de("rpm=10, rpd=100,tpm=8000") == {"rpm": 10, "rpd": 100, "tpm": 8000}
+    assert limites_de("") == {} and limites_de("rpm=x,otro=3") == {}
+
+
+def test_limite_conocido_cambia_de_key_antes_del_429():
+    """18/12: con el límite por minuto conocido (10), cada key recibe a lo más 9 por minuto y nunca un 429."""
+    reloj = Reloj()
+
+    class Limitada(Falso):
+        def __init__(self, nombre):
+            super().__init__(nombre)
+            self.instantes, self.rechazos = [], 0
+
+        def create(self, **kwargs):
+            self.instantes = [t for t in self.instantes if reloj.t - t < 60]
+            if len(self.instantes) >= 10:
+                self.rechazos += 1
+                raise _error_429("Rate limit reached on requests per minute (RPM): Limit 10, Used 10. "
+                                 "Please try again in 6s.")
+            self.instantes.append(reloj.t)
+            return super().create(**kwargs)
+
+    keys = [Limitada("a"), Limitada("b")]
+    c = ClienteGroqConRespaldo([(k.nombre, k) for k in keys], reloj=reloj, dormir=lambda s: None,
+                               limites={"rpm": 10})
+    for i in range(18):  # 18 llamadas en el mismo minuto: 9 y 9
+        reloj.t = i * 2
+        c.create(model="m")
+    assert [k.rechazos for k in keys] == [0, 0]
+    assert [k.llamadas for k in keys] == [9, 9]
+
+
+def test_reparte_en_proporcion_a_la_cuota_que_queda():
+    """La key con más uso del día recibe menos llamadas: el reparto iguala la fracción usada de cada una."""
+    reloj = Reloj()
+    usada, nueva = Falso("usada"), Falso("nueva")
+    c = ClienteGroqConRespaldo([("usada", usada), ("nueva", nueva)], reloj=reloj, dormir=lambda s: None,
+                               limites={"rpd": 100})
+    c._solicitudes_dia["usada"] = [-1000.0] * 60  # ya hizo 60 de 100 hoy
+    for i in range(40):
+        reloj.t = i * 61  # minutos distintos: solo cuenta el día
+        c.create(model="m")
+    assert nueva.llamadas == 40 and usada.llamadas == 0  # la nueva llega a 40/100, aún menos que 61/100
+    for i in range(40, 60):
+        reloj.t = i * 61
+        c.create(model="m")
+    assert abs((60 + usada.llamadas) - nueva.llamadas) <= 1  # desde ahí se alternan: misma fracción usada
+
+
+def test_key_sin_solicitudes_del_dia_no_se_prueba():
+    reloj = Reloj()
+    agotada, otra = Falso("agotada"), Falso("otra")
+    c = ClienteGroqConRespaldo([("agotada", agotada), ("otra", otra)], reloj=reloj, dormir=lambda s: None,
+                               limites={"agotada": {"rpd": 100}, "otra": {"rpd": 100}})
+    c._solicitudes_dia["agotada"] = [0.0] * 100
+    c._solicitudes_dia["otra"] = [0.0] * 99
+    reloj.t = 10
+    c.create(model="m")
+    assert agotada.llamadas == 0 and otra.llamadas == 1
+
+
+def test_con_tpm_conocido_espera_sin_probar_y_recibir_429():
+    """8 000 tokens/min y llamadas de ~3 300: la tercera del minuto no se envía; se espera a que quepa."""
+    reloj = Reloj()
+    dormido = []
+
+    class Uso(Falso):
+        def create(self, **kwargs):
+            self.llamadas += 1
+            return SimpleNamespace(usage=SimpleNamespace(total_tokens=3300, prompt_tokens=3000))
+
+    k = Uso("k")
+    c = ClienteGroqConRespaldo([("k", k)], reloj=reloj, limites={"tpm": 8000},
+                               dormir=lambda s: (dormido.append(s), setattr(reloj, "t", reloj.t + s)))
+    mensajes = [{"role": "user", "content": "x" * 10000}]
+    for _ in range(3):
+        c.create(model="m", messages=mensajes, max_tokens=300)
+    assert k.llamadas == 3 and dormido and 55 <= reloj.t <= 61  # esperó a que saliera la primera del minuto
