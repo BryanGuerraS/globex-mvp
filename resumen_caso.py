@@ -13,6 +13,7 @@ from typing import Dict, List, Optional
 from borrador import vigente
 from database import obtener_borrador, obtener_chat, obtener_mensajes_chat, obtener_metricas_chat
 from pricing_engine import GlobexPricingEngine
+import envio_provincia
 
 _TOPE = f"USD {GlobexPricingEngine.LIMITE_COTIZACION_AUTOMATICA:,.0f}"
 
@@ -23,6 +24,7 @@ MOTIVOS = {
     "viajero": "Consulta por modalidad viajero",
     "restringido": "Mercancía restringida: revisar requisitos antes de cotizar",
     "consulta": "Consulta que requiere revisión del asesor",
+    "provincia": "Envío a provincia: coordinar el despacho",
     "sin_derivar": "Sin derivación (vista previa del resumen para el asesor)",
 }
 ULTIMOS_MENSAJES = 6  # todos los de un chat típico; antes 3 y se perdían hechos del inicio
@@ -259,7 +261,12 @@ def construir_resumen(chat_id: str, motivo: Optional[str], detalle: str = "") ->
         if cambio and intento.get("total_usd"):
             lineas.append(f"*Cotización previa:* total USD {intento['total_usd']:,.2f} (antes de la corrección)")
 
-    lineas.append("*Pendientes:* " + "; ".join(_pendientes(motivo, detalle, chat, cotizacion, mensajes)))
+    envio = (borrador or {}).get("envio_provincia")
+    if envio:
+        lineas.append(f"*Envío a provincia:* {envio_provincia.describir(envio)}")
+    pendientes = _pendientes(motivo, detalle, chat, cotizacion, mensajes)
+    pendientes += [p for p in envio_provincia.pendientes(envio) if p not in pendientes]
+    lineas.append("*Pendientes:* " + "; ".join(pendientes))
     if mensajes:
         lineas.append("*Mensajes del cliente:*")
         lineas += [f"• {m[:400]}" for m in mensajes]

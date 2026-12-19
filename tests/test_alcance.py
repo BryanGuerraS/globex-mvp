@@ -76,7 +76,7 @@ def test_tema_ajeno_responde_texto_fijo_con_botones(turno):
     )
     cuerpo, botones = _cuerpo_y_botones(enviados)
     assert cuerpo == main.TEXTO_FUERA_DE_ALCANCE
-    assert botones == ["cotizar", "rastrear", "otras"]
+    assert botones == ["cotizar"]  # menú inicial solo con Cotizar envío (Globex, 18/12)
 
 
 def test_si_el_llm_responde_codigo_se_bloquea(turno):

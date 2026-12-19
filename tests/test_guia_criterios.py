@@ -216,7 +216,8 @@ def test_nombre_corregido_y_pendientes_reales(api):  # noqa: F811
     texto = r["resumen_caso"]["texto"]
     assert "*Cliente:* Lucía Leiva" in texto and "Mena" not in texto.split("*Mensajes")[0]
     assert "1.2 kg" in texto and "peso en kg" not in texto
-    assert "Continuar la atención que pidió el cliente" in texto and "Confirmar el TAX de mochila" in texto
+    assert "Continuar la atención que pidió el cliente" in texto
+    assert "Confirmar el TAX de mochila" not in texto  # mochila de Amazon: tax free (Globex, 18/12)
     assert "*Mensajes del cliente:*" in texto and "Soy Lucía Mena" in texto
 
 

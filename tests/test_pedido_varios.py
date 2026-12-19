@@ -68,7 +68,9 @@ def test_herramienta_con_varios_productos_cotiza_y_resume(entorno):  # noqa: F81
     entorno("PE.ped1", texto, [_respuesta(tool_calls=[_tool_call("c1", "calcular_cotizacion", {"productos": [
         {"producto": "Polos", "tienda": "Amazon", "precio_unitario_usd": 20, "cantidad": 2, "peso_kg": 1},
         {"producto": "Zapatillas Nike", "tienda": None, "precio_unitario_usd": 120, "peso_kg": 1.5}]})])])
-    assert "USD 202.70" in texto_bot_registrado("PE.ped1")
+    registrado = texto_bot_registrado("PE.ped1")
+    # Polos de Amazon con tax free (Globex, 18/12): 40 + 0 + 120 + 8.40 + flete 22.50 + trámite 9 = 199.90
+    assert "USD 199.90" in registrado and main.TEXTO_TAX_FREE in registrado
     chat = main.obtener_chat("PE.ped1")
     resumen = main.construir_resumen("PE.ped1", "asesor")
     assert "Polos (Amazon) 2 × USD 20.00, 1 kg" in resumen and "Zapatillas Nike 1 × USD 120.00, 1.5 kg" in resumen

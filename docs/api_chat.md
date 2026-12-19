@@ -29,7 +29,7 @@
   "respuestas": [
     {"tipo": "cotizacion", "texto": "📄 Te envío adjunto tu cotización *referencial*.\n\n📦 *COTIZACIÓN ESTIMADA GLOBEX* ...", "opciones": []},
     {"tipo": "botones", "texto": "Total estimado: *USD 893.92*. ¿Qué deseas hacer ahora? 😊",
-     "opciones": ["Hablar con asesor", "Cotizar otro", "¿Cómo compro?"]}
+     "opciones": ["Cotizar otro", "Continuar la compra", "Hablar con asesor"]}
   ]
 }
 ```

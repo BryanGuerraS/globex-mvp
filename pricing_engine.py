@@ -180,6 +180,8 @@ class GlobexPricingEngine:
             "cantidad": uno["cantidad"] if uno else sum(l["cantidad"] for l in lineas),
             "tax_tienda": float(tax),
             "tax_estimado": any(l["p"].get("tax") is None for l in lineas) if uno else None,
+            # Amazon/eBay con la dirección de Globex: TAX de la tienda 0 (decisión de Globex, 18/12)
+            "tax_free": bool(uno["p"].get("tax_free")) if uno else any(l["p"].get("tax_free") for l in lineas),
             "boleta": float(boleta),
             "peso_kg": float(peso) if peso_total_kg is None or uno is None else peso_total_kg,
             "peso_facturable_kg": float(peso_facturable),
@@ -198,13 +200,16 @@ class GlobexPricingEngine:
                 "valor": float(l["valor"]),
                 "tax": float(l["tax"]),
                 "tax_estimado": l["p"].get("tax") is None,
+                "tax_free": bool(l["p"].get("tax_free")),
                 "total": float(l["total"]),
             } for i, l in enumerate(lineas, 1)],
         }
 
     @staticmethod
     def detalle_tax(calculo: Dict[str, float]) -> str:
-        """Aclaración del TAX: estimado 7 %, no aplica, o ninguna si lo indicó el cliente."""
+        """Aclaración del TAX: estimado 7 %, tax free, incluido, o ninguna si lo indicó el cliente."""
+        if calculo.get("tax_free") and len(calculo.get("productos") or []) <= 1:
+            return "tax free Amazon/eBay"
         if calculo.get("tax_estimado", True):
             return "estimado 7 %"
         return "" if calculo.get("tax_tienda") else "incluido en el precio"
@@ -266,7 +271,9 @@ class GlobexPricingEngine:
         """'2 × USD 20.00 + TAX USD 2.80 (estimado 7 %) · 1 kg' para un producto del pedido."""
         precio = (f"{p['cantidad']} × USD {p['precio_unitario']:,.2f}" if p["cantidad"] > 1
                   else f"USD {p['valor']:,.2f}")
-        if p["tax_estimado"]:
+        if p.get("tax_free"):
+            tax = " · tax free"
+        elif p["tax_estimado"]:
             tax = f" + TAX USD {p['tax']:,.2f} (estimado 7 %)"
         elif p["tax"]:
             tax = f" + TAX USD {p['tax']:,.2f}"

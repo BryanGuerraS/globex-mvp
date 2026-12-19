@@ -103,7 +103,7 @@ def test_saludo_muestra_bienvenida_con_botones(turno):
     )
     (menu,) = _interactivos(enviados)
     assert menu["interactive"]["body"]["text"].startswith("¡Hola! 👋")
-    assert _ids_botones(menu) == ["cotizar", "rastrear", "otras"]
+    assert _ids_botones(menu) == ["cotizar"]  # solo Cotizar envío (Globex, 18/12)
     # El LLM sabe el nombre del cliente
     assert "El cliente se llama Ana." in llm.llamadas[0][0]["content"]
 
@@ -129,13 +129,13 @@ def test_cotizacion_confirma_datos_y_ofrece_botones(turno):
     assert imagen["image"]["caption"] == main.LEYENDA_PROFORMA
     (msg,) = _interactivos(enviados)
     assert msg["interactive"]["body"]["text"].startswith("Total estimado: *USD 893.92*")
-    assert _ids_botones(msg) == ["asesor", "cotizar_otro", "como_compro"]
+    assert _ids_botones(msg) == ["cotizar_otro", "continuar_compra", "asesor"]
     # No se manda el desglose en texto (va en la imagen)
     assert _textos(enviados) == []
     # En la BD queda el desglose (dashboard, historial del LLM) y el chat con su cotización
     textos = [m["texto"] for m in main.obtener_mensajes_chat("ux_cot") if m["emisor"] == "bot"]
     assert "[Proforma enviada como imagen" in textos[-2] and "· laptop Lenovo" in textos[-2] and "COTIZACIÓN ESTIMADA" in textos[-2]
-    assert "[Opciones: Hablar con asesor | Cotizar otro | ¿Cómo compro?]" in textos[-1]
+    assert "[Opciones: Cotizar otro | Continuar la compra | Hablar con asesor]" in textos[-1]
     assert main.obtener_chat("ux_cot")["cotizacion_total"] == pytest.approx(893.92)
 
 
@@ -183,7 +183,7 @@ def test_dos_fallos_seguidos_ofrecen_opciones(turno):
     _, segundo = turno("ux_fallo", "qwer", [RuntimeError("Groq caído")])
     (menu,) = _interactivos(segundo)
     assert menu["interactive"]["body"]["text"] == main.TEXTO_RECUPERACION
-    assert _ids_botones(menu) == ["cotizar", "rastrear", "asesor"]
+    assert _ids_botones(menu) == ["cotizar", "asesor"]
 
 
 def test_respuesta_larga_va_aparte_de_los_botones(turno, monkeypatch):
@@ -217,7 +217,7 @@ def _boton(id_, titulo):
 def webhook(monkeypatch, bloquear_meta):
     encolados = []
 
-    def debounce_falso(chat_id, nombre):
+    def debounce_falso(chat_id, nombre, *_):
         encolados.append(chat_id)
         return asyncio.sleep(0)
 
@@ -225,12 +225,15 @@ def webhook(monkeypatch, bloquear_meta):
     return TestClient(main.app), encolados, bloquear_meta
 
 
-def test_boton_cotizar_entra_como_texto(webhook):
+def test_boton_cotizar_envia_el_formato_al_instante(webhook):
+    """Pedido de Globex (18/12): el formato va de inmediato, sin esperar al LLM ni la agrupación de mensajes."""
     cliente, encolados, enviados = webhook
     _post_firmado(cliente, _payload("51900000201", "wamid.b1", _boton("cotizar", "Cotizar envío")))
-    assert main.obtener_mensajes_chat("51900000201")[-1]["texto"] == "Quiero cotizar un envío"
-    assert encolados == ["51900000201"]
-    assert main.message_buffer["51900000201"] == ["Quiero cotizar un envío"]
+    mensajes = main.obtener_mensajes_chat("51900000201")
+    assert mensajes[-2]["texto"] == "Quiero cotizar un envío"
+    assert mensajes[-1]["texto"] == main.TEXTO_FORMATO_COTIZAR
+    assert encolados == [] and main.TEXTO_FORMATO_COTIZAR in _textos(enviados)
+    assert "Por ejemplo" not in main.TEXTO_FORMATO_COTIZAR  # sin ejemplo ya escrito
 
 
 def test_texto_marca_leido_y_escribiendo(webhook):
@@ -276,7 +279,11 @@ def test_chat_silenciado_no_muestra_escribiendo(webhook):
     main.registrar_mensaje_entrante("51900000206", "Ana", "hola")
     main.actualizar_estado_chat("51900000206", "Listo para Asesor", bot_activo=0)
     _post_firmado(cliente, _payload("51900000206", "wamid.s1", {"type": "text", "text": {"body": "sigo aquí"}}))
-    assert enviados == [] and encolados == []
+    # Sin "escribiendo…" ni respuesta del bot: solo el aviso de continuidad (una vez)
+    assert encolados == [] and not [p for p in enviados if p.get("status") == "read"]
+    assert _textos(enviados) == [main.TEXTO_CONTINUIDAD]
+    _post_firmado(cliente, _payload("51900000206", "wamid.s2", {"type": "text", "text": {"body": "¿hola?"}}))
+    assert _textos(enviados) == [main.TEXTO_CONTINUIDAD]
 
 
 # ---------- Cierre después de una FAQ ----------
@@ -291,7 +298,7 @@ def test_faq_termina_con_pregunta_y_botones_sin_asesor(turno):
     cuerpo = botones[-1]["interactive"]["body"]["text"]
     assert "4 pasos" in cuerpo and cuerpo.endswith(main.TEXTO_CIERRE_FAQ)
     ids = _ids_botones(botones[-1])
-    assert ids == ["cotizar", "otras"] and "asesor" not in ids  # asesor solo tras cotizar
+    assert ids == ["cotizar"]  # solo Cotizar envío (Globex, 18/12); asesor solo tras cotizar
 
 
 def test_faq_y_cotizacion_en_el_mismo_turno_usan_los_botones_de_cotizacion(turno):

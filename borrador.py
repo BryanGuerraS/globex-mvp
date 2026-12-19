@@ -22,6 +22,7 @@ TAX_CERO = "cero_confirmado"             # el cliente dijo que el TAX es 0
 TAX_INCLUIDO = "incluido_sin_desglose"   # el precio ya lo incluye o la tienda no lo cobra
 TAX_INCLUIDO_DESGLOSADO = "incluido_desglosado"  # el precio final incluye un TAX cuyo monto dijo el cliente
 TAX_DESCONOCIDO = "desconocido"          # se estima el 7 % de referencia
+TAX_FREE = "tax_free"                    # Amazon o eBay con la dirección de Globex: TAX de tienda 0
 
 
 def estado_tax(bruto: Dict, tax_validado: Optional[float]) -> str:
@@ -44,6 +45,8 @@ def _linea(i: int, item: Dict, bruto: Dict, pesos_catalogo=(), peso_total: Optio
            textos=()) -> Dict:
     tax = item.get("tax")
     estado = estado_tax(bruto, tax) if item.get("precio_unitario") is not None else TAX_DESCONOCIDO
+    if item.get("tax_free") and item.get("precio_unitario") is not None:
+        estado = TAX_FREE
     # "TAX confirmado de USD 0" aunque el LLM lo marque como incluido: es un cero confirmado (VCHAT001)
     if estado == TAX_INCLUIDO and tax == 0 and tax_cero_dicho(list(textos)):
         estado = TAX_CERO
@@ -72,7 +75,7 @@ def _linea(i: int, item: Dict, bruto: Dict, pesos_catalogo=(), peso_total: Optio
         "tax": {"estado": estado,
                 "monto_usd": (tax if estado == TAX_CONFIRMADO else
                               float(bruto["tax_tienda_usd"]) if estado == TAX_INCLUIDO_DESGLOSADO else
-                              (0.0 if tax == 0 else None))},
+                              (0.0 if tax == 0 or estado == TAX_FREE else None))},
         "peso_kg": peso,
         "origen_peso": origen,
     }
@@ -129,9 +132,18 @@ def guardar(chat_id: str, borrador: Dict, cotizacion: Optional[Dict] = None) -> 
     datos = {**borrador, "actualizado_at": ahora().strftime("%Y-%m-%d %H:%M:%S"),
              "ultima_cotizacion": cotizacion if cotizacion is not None else anterior.get("ultima_cotizacion"),
              # Condiciones de admisión conocidas (p. ej. el cliente dijo que el producto es usado)
-             "condiciones": borrador.get("condiciones") or anterior.get("condiciones") or {}}
+             "condiciones": borrador.get("condiciones") or anterior.get("condiciones") or {},
+             # Datos del envío a provincia: se conservan al recotizar o corregir el pedido
+             "envio_provincia": borrador.get("envio_provincia", anterior.get("envio_provincia"))}
     guardar_borrador(chat_id, datos)
     return datos
+
+
+def reiniciar(chat_id: str):
+    """Pedido nuevo ("Cotizar otro"): sin productos, montos ni condiciones del pedido anterior."""
+    guardar_borrador(chat_id, {"lineas": [], "peso_total_kg": None, "pendientes": [], "condiciones": {},
+                               "ultima_cotizacion": None, "envio_provincia": None,
+                               "actualizado_at": ahora().strftime("%Y-%m-%d %H:%M:%S")})
 
 
 def registrar_intento(chat_id: str, cotizacion: Dict):
@@ -194,7 +206,8 @@ def texto_usado(chat_id: str) -> str:
 
 _TEXTO_TAX = {TAX_CONFIRMADO: "TAX dicho por el cliente", TAX_CERO: "TAX 0 confirmado",
               TAX_INCLUIDO_DESGLOSADO: "precio final con el TAX dicho por el cliente incluido",
-              TAX_INCLUIDO: "precio con TAX incluido", TAX_DESCONOCIDO: "TAX no dicho (7 % de referencia)"}
+              TAX_INCLUIDO: "precio con TAX incluido", TAX_DESCONOCIDO: "TAX no dicho (7 % de referencia)",
+              TAX_FREE: "tax free (Amazon/eBay con la dirección de Globex)"}
 
 
 def describir_lineas(borrador: Optional[Dict]) -> List[str]:

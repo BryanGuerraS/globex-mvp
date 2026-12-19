@@ -98,7 +98,7 @@ def _boton_asesor():
 def webhook(monkeypatch, bloquear_meta):
     encolados = []
 
-    def debounce_falso(chat_id, nombre):
+    def debounce_falso(chat_id, nombre, *_):
         encolados.append(chat_id)
         return asyncio.sleep(0)
 

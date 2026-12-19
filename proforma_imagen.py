@@ -33,6 +33,7 @@ BORDE = (228, 228, 231)
 BLANCO = (255, 255, 255)
 VERDE = (21, 128, 61)
 
+ALTO_FILA = 72  # una línea por concepto (sin el renglón de explicación)
 NOTA = (
     "Cálculo referencial y automático. Un asesor de Globex revisará tu orden para confirmar "
     "los montos finales antes de procesar la compra. El peso final se confirma con el pesaje "
@@ -91,55 +92,38 @@ def generar_imagen_proforma(
     tributos = float(calculo.get("tributos_aprox", 0.0))
     total = float(calculo["costo_total"])
     tax = float(calculo.get("tax_tienda", 0.0))
-    detalle_tax = GlobexPricingEngine.detalle_tax(calculo)
 
+    # Solo concepto y monto (pedido de Globex, 18/12): sin explicaciones, fórmulas ni ejemplos junto a cada
+    # concepto. Cada producto se identifica por nombre, tienda y cantidad.
     cantidad = int(calculo.get("cantidad", 1))
     productos = calculo.get("productos") or []
-    if len(productos) > 1:  # pedido de varios productos: una fila por producto (formato del 14/11)
-        def _nombre(i, p):  # el nombre se acorta con "…"; la tienda se conserva entera
-            nombre = p["producto"] if len(p["producto"]) <= 18 else p["producto"][:17].rstrip() + "…"
-            return f"{i}. {nombre}" + (f" ({p['tienda'][:12]})" if p.get("tienda") else "")
-        filas = [(_nombre(i, p),
-                  GlobexPricingEngine.linea_producto(p), _usd(p["total"])) for i, p in enumerate(productos, 1)]
-        filas += [
-            ("Flete aéreo", f"{_kg(peso_fact)} × USD 9.00/kg (peso total)"
-             + (f" (mínimo 1 kg; peso {_kg(peso)})" if peso_fact != peso else ""), _usd(flete)),
-            ("Desaduanaje", "Una vez por cotización", _usd(tramite)),
-            ("Tributos SUNAT",
-             "24 % de productos + TAX" if calculo.get("aplica_impuesto")
-             else "Exonerado: productos con TAX menor a USD 200",
-             _usd(tributos)),
-        ]
-    elif cantidad > 1:
-        filas = [
-        ("Valor unitario", "Precio por unidad", _usd(float(calculo["precio_unitario"]))),
-        ("Cantidad", "Unidades", str(cantidad)),
-        ("Total", "Valor unitario × cantidad", _usd(valor)),
-        ]
+
+    def _nombre(i, p):  # el nombre se acorta con "…"; la tienda se conserva entera
+        nombre = p["producto"] if len(p["producto"]) <= 18 else p["producto"][:17].rstrip() + "…"
+        texto = (f"{i}. " if len(productos) > 1 else "") + nombre
+        texto += f" ({p['tienda'][:12]})" if p.get("tienda") else ""
+        return texto + (f" × {p['cantidad']}" if p.get("cantidad", 1) > 1 else "")
+
+    if productos:
+        filas = [(_nombre(i, p), _usd(p["valor"])) for i, p in enumerate(productos, 1)]
     else:
-        filas = [("Valor del producto", "Precio declarado", _usd(valor))]
-    if len(productos) <= 1:
-        filas += [
-        ("TAX de la tienda", (detalle_tax[:1].upper() + detalle_tax[1:]) if detalle_tax else "Indicado por el cliente",
-         _usd(tax)),
-        ("Flete aéreo", f"{_kg(peso_fact)} × USD 9.00/kg"
-         + (f" (mínimo 1 kg; peso {_kg(peso)})" if peso_fact != peso else ""), _usd(flete)),
-        ("Trámite aduanero", "Tarifa fija", _usd(tramite)),
-        ("Tributos SUNAT",
-         "24 % de producto + TAX" if calculo.get("aplica_impuesto")
-         else "Exonerado: producto + TAX menor a USD 200",
-         _usd(tributos)),
+        filas = [("Producto" + (f" × {cantidad}" if cantidad > 1 else ""), _usd(valor))]
+    filas += [
+        ("TAX de la tienda", _usd(tax)),
+        ("Flete", _usd(flete)),
+        ("Trámite aduanero", _usd(tramite)),
+        ("Tributos de importación", _usd(tributos if calculo.get("aplica_impuesto") else 0.0)),
     ]
 
     f_marca, f_sub = _fuente(44, negrita=True), _fuente(24)
-    f_etiqueta, f_texto, f_detalle = _fuente(21), _fuente(30), _fuente(22)
+    f_etiqueta, f_texto = _fuente(21), _fuente(30)
     f_texto_neg = _fuente(30, negrita=True)
     f_total_et, f_total = _fuente(28, negrita=True), _fuente(58, negrita=True)
     f_nota = _fuente(20)
 
     medidor = ImageDraw.Draw(Image.new("RGB", (1, 1)))
     nota_lineas = _envolver(medidor, NOTA, f_nota, ANCHO - 2 * MARGEN)
-    alto = 1230 + 98 * (len(filas) - 4) + 34 * len(nota_lineas)
+    alto = 838 + ALTO_FILA * len(filas) + 34 * len(nota_lineas)
 
     img = Image.new("RGB", (ANCHO, alto), BLANCO)
     d = ImageDraw.Draw(img)
@@ -186,11 +170,10 @@ def generar_imagen_proforma(
 
     # Desglose
     y += 164
-    for concepto, detalle, monto in filas:
+    for concepto, monto in filas:
         d.text((x0, y), concepto, font=f_texto, fill=TEXTO)
         d.text((x1, y), monto, font=f_texto, fill=TEXTO, anchor="ra")
-        d.text((x0, y + 42), detalle, font=f_detalle, fill=TEXTO_SUAVE)
-        y += 98
+        y += ALTO_FILA
         d.line([x0, y - 18, x1, y - 18], fill=BORDE, width=2)
 
     # Total

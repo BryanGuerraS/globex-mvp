@@ -83,6 +83,12 @@ RESTRICCIONES_ADUANA = {
             "⚠️ Las medicinas, vitaminas, proteínas y suplementos solo pueden ingresar a Perú con "
             "*receta médica visada*. Un asesor revisará tu caso y te escribirá por este chat antes de cotizar."
         ),
+        # Pregunta general por la condición (Globex, 18/12): se explica sin derivar
+        "mensaje_pregunta": (
+            "⚠️ Las medicinas, vitaminas, proteínas y suplementos solo pueden ingresar a Perú con "
+            "*receta médica visada*, y un asesor la revisa antes de cotizar. Si quieres traer uno, cuéntame cuál "
+            "es y te paso con un asesor para revisarlo 😊"
+        ),
     },
     "limite_dni": {
         "palabras": [
@@ -119,6 +125,10 @@ RESTRICCIONES_ADUANA = {
         "mensaje": (
             "🔋 Las baterías sueltas y los powerbanks tienen restricciones para viajar en avión. "
             "Un asesor revisará tu producto y te confirmará por este chat si se puede enviar."
+        ),
+        "mensaje_pregunta": (
+            "🔋 Las baterías sueltas y los powerbanks tienen restricciones para viajar en avión, así que un asesor "
+            "revisa cada caso. Si quieres traer uno, cuéntame cuál es y te paso con un asesor para revisarlo."
         ),
     },
 }
@@ -209,8 +219,24 @@ _NEGACION_DESPUES = re.compile(
 
 
 # "pistola" solo es arma si no es de agua, juguete, silicona, calor, pintura, pegamento...
-_PISTOLA_NO_ARMA = re.compile(r"(?<![a-z])pistolas?\s+(?:de\s+|para\s+)?(?:agua|juguete|silicona|calor|aire|pintura|"
+_PISTOLA_NO_ARMA = re.compile(r"(?<![a-z])pistolas?\s+(?:de\s+|para\s+)?(?:agua|juguete|silicona|calor|aire\s+caliente|pintura|"
                               r"pegamento|clavos|grapas|masajes?|masajeadora|hidrogel|burbujas|riego|lavado|soldar)")
+
+
+# Pregunta general por una condición ("¿puedo traer vitaminas?", "¿aceptan powerbanks?") frente a un pedido
+# concreto ("quiero traer unas vitaminas Centrum de 40 dólares"): la pregunta se explica sin derivar.
+_PREGUNTA_CONDICION = re.compile(
+    r"(?<![a-z])(?:puedo|podria|se\s+puede|se\s+pueden|pueden|aceptan|permiten|es\s+posible|traen|llevan|"
+    r"requisitos?|que\s+necesito|que\s+pasa\s+con|como\s+(?:es|funciona)|hay\s+(?:alguna\s+)?restriccion)(?![a-z])")
+_PEDIDO_CONCRETO = re.compile(
+    r"\d+(?:[.,]\d+)?\s*(?:usd|dolares|soles|kg|kilos?)\b|(?:usd|\$)\s*\d|(?<![a-z])(?:quiero\s+(?:traer|comprar|cotizar|enviar)|"
+    r"voy\s+a\s+(?:traer|comprar)|ya\s+compre|compre|cotizame|cotiza)(?![a-z])")
+
+
+def es_pregunta_de_condicion(texto_normalizado: str) -> bool:
+    """El cliente pregunta por la condición del producto, sin pedir traer uno concreto."""
+    pregunta = "?" in texto_normalizado or bool(_PREGUNTA_CONDICION.search(texto_normalizado))
+    return pregunta and bool(_PREGUNTA_CONDICION.search(texto_normalizado)) and not _PEDIDO_CONCRETO.search(texto_normalizado)
 
 
 def _negada(texto: str, inicio: int, fin: Optional[int] = None) -> bool:
@@ -281,12 +307,14 @@ def verificar_mercancia_restringida(texto: str) -> Optional[Dict[str, str]]:
                 # Con una cantidad ("¿4 perfumes están dentro?") se responde sí o no; sin cantidad, el detalle
                 concreta = (respuesta_regla(texto, revisar_alerta=False, solo_con_cantidad=True)
                             if datos.get("solo_si_pregunta") else None)
+                pregunta = "mensaje_pregunta" in datos and es_pregunta_de_condicion(texto_normalizado)
                 return {
                     "restringido": True,
                     "tipo": tipo,
                     "entidad": datos["entidad"],
-                    "mensaje": concreta or (datos["mensaje_detalle"] if pide_detalle else datos["mensaje"]),
-                "solo_informa": bool(datos.get("solo_si_pregunta")),
+                    "mensaje": concreta or (datos["mensaje_detalle"] if pide_detalle else
+                                            datos["mensaje_pregunta"] if pregunta else datos["mensaje"]),
+                    "solo_informa": bool(datos.get("solo_si_pregunta")) or pregunta,
                     "palabra_detectada": palabra,
                 }
 

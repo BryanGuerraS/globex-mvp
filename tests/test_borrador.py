@@ -46,7 +46,7 @@ def test_api_devuelve_el_borrador_antes_de_cotizar(api):  # noqa: F811
         "corrida_id": "B1", "id": "REC-B1", "pregunta": "Quiero traer una laptop Lenovo de Amazon de 650 dólares"}).json()
     datos = r["datos_recopilados"]
     assert datos["productos"][0]["precio"] == 650.0 and datos["productos"][0]["peso"] is None
-    assert datos["productos"][0]["tax_estado"] == "desconocido"
+    assert datos["productos"][0]["tax_estado"] == "tax_free"  # Amazon con la dirección de Globex (18/12)
     assert datos["pendientes"] == ["Laptop Lenovo: peso en kg"] and datos["cotizacion_aceptada"] is False
     texto = r["resumen_caso"]["texto"]
     assert "*Pedido (sin cotizar):* Laptop Lenovo (Amazon) 1 × USD 650.00" in texto

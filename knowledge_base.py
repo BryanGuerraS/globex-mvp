@@ -46,12 +46,25 @@ KB_GLOBEX = {
         "titulo": "Envíos a Provincias de Perú por Shalom (F26 / A6 / A7, flyers oficiales)",
         "contenido": (
             "🇵🇪 *Envíos a provincias:*\n"
-            "• Enviamos a todo el Perú *solo por agencia Shalom*, con recojo en la agencia que elijas.\n"
+            "• Enviamos a todo el Perú por agencia *Shalom*, con recojo en la agencia que elijas. Si prefieres otra "
+            "empresa de transporte, tu asesor coordina el envío con ella.\n"
             "• *Traslado a la agencia* (incluye traslado desde nuestro almacén, rotulado, embalado básico "
             "y gestión del despacho): hasta 4 kg, S/ 12.00; más de 5 kg hasta 15 kg, S/ 20.00; "
             "más de 15 kg hasta 25 kg, S/ 30.00; más de 25 kg, se coordina con un asesor.\n"
             "• El servicio de Shalom se paga en destino (contraentrega).\n"
-            "• Para el envío necesitamos tu DNI, nombre completo, celular y el *nombre exacto* de la agencia Shalom."
+            "• Para el envío necesitamos el nombre del destinatario como figura en su DNI (de preferencia con sus dos "
+            "apellidos), su DNI, la provincia o ciudad de destino y la agencia de entrega, si ya la sabes."
+        ),
+    },
+    # Pedido de Globex (18/12): explicar la empresa y diferenciarla de Globix, sin derivar
+    "que_es_globex": {
+        "titulo": "Qué es Globex y qué hace Globix",
+        "contenido": (
+            "📦 *Globex* es un courier que trae a Perú tus compras de tiendas de Estados Unidos. Tú compras en la "
+            "tienda y la envías a nuestro almacén en Miami; desde ahí Globex se encarga del transporte hasta Perú "
+            "y de la entrega.\n\n"
+            "Yo soy *Globix*, el asistente virtual de Globex: por este chat puedes resolver tus dudas sobre el "
+            "servicio y preparar una cotización preliminar de tu envío."
         ),
     },
     "como_funciona": {
@@ -89,6 +102,15 @@ KB_GLOBEX = {
             "separar el impuesto. El 7 % solo se estima cuando no sabes el TAX y tu precio no lo incluye."
         ),
     },
+    # Tax free de Amazon y eBay con la dirección de Globex (decisión de Globex, 18/12)
+    "tax_free": {
+        "titulo": "Tax free de Amazon y eBay con la dirección de Globex",
+        "contenido": (
+            "🛍️ Para tus compras en *Amazon y eBay* enviadas a nuestra dirección en Miami tenemos zona *tax free*: "
+            "no se suma el TAX de la tienda. En otras tiendas se usa el TAX que te cobren o, si no lo sabes, un 7 % "
+            "de referencia. El flete, el trámite aduanero y los tributos de importación se calculan igual."
+        ),
+    },
     "tarifas": {
         "titulo": "Tarifa del courier: USD 9 por kg, mínimo 1 kg, desaduanaje USD 9",
         "contenido": (
@@ -121,12 +143,16 @@ TEMAS_FAQ = {
     "entrega_lima": "entrega_lima",
     "lima": "entrega_lima",
     "como_funciona": "como_funciona",
+    "que_es_globex": "que_es_globex",
+    "globex": "que_es_globex",
     "pagos": "metodos_pago",
     "reglas_productos": "reglas_productos",
     "productos": "reglas_productos",
     "tarifas": "tarifas",
     "tarifa": "tarifas",
     "tax_incluido": "tax_incluido",
+    "tax_free": "tax_free",
+    "free_tax": "tax_free",
 }
 
 

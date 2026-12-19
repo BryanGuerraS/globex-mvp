@@ -157,7 +157,7 @@ Implementado en [`pricing_engine.py`](pricing_engine.py), con aritmética `Decim
 | Trámite (desaduanaje) | USD 9 fijo, una vez por cotización |
 | Costo de envío | Flete + trámite |
 | Precio | Precio unitario × cantidad |
-| TAX de tienda | El monto que indica el cliente; 0 si dice que el precio ya incluye el TAX o que la tienda no lo cobra; si no lo indica, 7 % del precio |
+| TAX de tienda | Amazon y eBay con la dirección de Globex: 0 (*tax free*, se avisa antes de la cotización). Otras tiendas: el monto que indica el cliente; 0 si dice que el precio ya incluye el TAX o que la tienda no lo cobra; si no lo indica, 7 % del precio. En un pedido con varias tiendas, cada producto lleva el TAX de su tienda |
 | Boleta | Suma de precio + TAX de todos los productos (el envío dentro de EE. UU. está fuera de alcance) |
 | Tributos | USD 0 si la boleta es menor a USD 200; desde USD 200, `24 % × boleta` |
 | Total | Boleta + costo de envío + tributos |
@@ -178,12 +178,13 @@ Implementado en [`pricing_engine.py`](pricing_engine.py), con aritmética `Decim
 **Experiencia del cliente**
 
 - **Globix:** se presenta por nombre y aclara que es un asistente virtual. Los textos fijos están aprobados por el equipo: tono cercano, como máximo dos emojis por mensaje y montos siempre como *USD 62.70*.
-- **Menú de WhatsApp:** la bienvenida ofrece *Cotizar envío*, *Rastrear paquete* y *Otras consultas* (dirección en Miami, plazos de entrega, entregas en Lima, envíos a provincias, cómo funciona, formas de pago y modalidad viajero). El cliente también puede escribir libremente; si ya dijo qué necesita, no se le muestra el menú. Al recibir un mensaje, el bot lo marca como leído y muestra "escribiendo…".
+- **Menú de WhatsApp:** la bienvenida ofrece solo *Cotizar envío*; las preguntas se escriben libremente (qué es Globex, dirección en Miami, plazos, entregas en Lima, provincias, pagos, etc.). No hay rastreo automático: si el cliente pregunta por SU paquete, pasa al asesor. Si ya dijo qué necesita, no se le muestra el menú. Al recibir un mensaje, el bot lo marca como leído y muestra "escribiendo…".
 - **Preguntas frecuentes:** busca la consulta en la base de 132 respuestas aprobadas ([`faq_globex.py`](faq_globex.py), búsqueda tolerante a faltas de ortografía) y envía la respuesta aprobada tal cual. Puede responder varias preguntas en un mismo mensaje. Reempaque, reclamos concretos y compra asistida se derivan al asesor después de responder.
-- **Datos para cotizar:** pide en un solo mensaje producto, precio en USD y peso en kg ("Laptop Lenovo, USD 650, 2.5 kg"). Si falta el peso, lo busca en el catálogo; si el producto no está, pregunta solo el peso aproximado. Entiende montos en palabras ("mil dólares", "medio kilo") y pedidos de varios productos.
-- **Pedido en curso:** cada dato se guarda en un borrador del pedido ([`borrador.py`](borrador.py)). Globix pide solo lo que falta y, si el cliente corrige un dato, vuelve a cotizar con el dato corregido.
-- **Proforma:** la cotización llega como imagen con la marca Globex (producto, flete, trámite aduanero, tributos, total y vigencia), seguida del total y los botones *Hablar con asesor*, *Cotizar otro* y *¿Cómo compro?*. Si la imagen no se puede enviar, se usa un mensaje de texto.
-- **Derivación con resumen:** al derivar (pedido del cliente, compra de más de USD 2 000, seguimiento de un paquete, viajero, máximo por categoría excedido o mercancía que requiere revisión), Globix pide el nombre una sola vez, pausa el bot y deja un **resumen del caso** en la consola: motivo, necesidad, cliente, productos (cantidades, tiendas, precio, estado del TAX, peso y total), pendientes y mensajes del cliente. El resumen se arma con datos del sistema, sin LLM.
+- **Datos para cotizar:** al tocar *Cotizar envío* se envía al instante un formato sin ejemplo: producto, tienda, cantidad, precio en USD (por unidad o total), peso en kg y TAX de la tienda si los conoce. Si ya dio algunos datos, pide solo los que faltan. Si falta el peso, lo busca en el catálogo y, si no está, pide un estimado. Entiende montos en palabras ("mil dólares", "medio kilo") y pedidos de varios productos.
+- **Pedido en curso:** cada dato se guarda en un borrador del pedido ([`borrador.py`](borrador.py)). Globix pide solo lo que falta; si el cliente corrige un dato (precio, peso, cantidad o tienda), agrega o retira un producto, vuelve a cotizar el pedido completo sin duplicar productos y con el trámite una sola vez. Las preguntas en medio de la cotización no borran el pedido, y si pide más explicación, Globix amplía el tema con palabras simples sin derivar. *Cotizar otro* empieza un pedido nuevo.
+- **Envíos a provincias:** reúne el nombre del destinatario como figura en su DNI (pide el segundo apellido una sola vez, sin trabar la conversación), el DNI, el destino, la empresa de transporte y la agencia si la sabe; envía el flyer de Shalom con los datos de envío y, con los datos completos, deriva al asesor con el resumen del envío. Si el cliente elige otra empresa, el asesor la coordina (no se aplican las tarifas de Shalom).
+- **Proforma:** la cotización llega como imagen con la marca Globex (producto, flete, trámite aduanero, tributos, total y vigencia), seguida del total y los botones *Cotizar otro*, *Continuar la compra* (pasos para comprar y dirección de Miami, al instante) y *Hablar con asesor* (el asesor siempre al final). Si la imagen no se puede enviar, se usa un mensaje de texto. La imagen y la proforma formal en PDF listan solo cada concepto y su monto (productos, TAX de la tienda, flete, trámite aduanero, tributos de importación y total).
+- **Derivación con resumen:** al derivar (pedido del cliente, compra de más de USD 2 000, seguimiento de un paquete, viajero, reempaque, compra asistida, reclamo, envío a provincia con sus datos, máximo por categoría excedido o mercancía que requiere revisión), Globix pide el nombre una sola vez, pausa el bot y deja un **resumen del caso** en la consola: motivo, necesidad, cliente, productos (cantidades, tiendas, precio, estado del TAX, peso y total), pendientes y mensajes del cliente. El resumen se arma con datos del sistema, sin LLM.
 - **Alcance limitado a Globex:** ante temas ajenos, la herramienta `fuera_de_alcance` envía un texto fijo con el menú; además, toda respuesta libre del LLM pasa por una revisión en código que bloquea código, enlaces, textos de más de 700 caracteres y montos que el cliente no dijo.
 - **Recuperación:** si el bot falla dos veces seguidas, ofrece las opciones y el asesor en vez de repetir el error.
 
@@ -193,17 +194,18 @@ Implementado en [`pricing_engine.py`](pricing_engine.py), con aritmética `Decim
 | :-- | :-- | :-- |
 | Prohibidos | Vapes, armas y municiones, pirotecnia, semillas, sprays, chupones, biberones, pegamento de pestañas | Informa que no se transportan y no cotiza |
 | No admitidos | TV Box, artículos y dispositivos médicos | Informa que Globex no los admite y no cotiza |
-| Con receta médica visada | Medicinas, vitaminas, proteínas, suplementos | Explica el requisito y deriva al asesor |
-| Carga peligrosa | Baterías sueltas, powerbanks | Explica la restricción y deriva al asesor |
+| Con receta médica visada | Medicinas, vitaminas, proteínas, suplementos | Si pregunta en general, explica el requisito sin derivar; si quiere traer uno concreto, deriva al asesor |
+| Carga peligrosa | Baterías sueltas, powerbanks | Igual: explica ante una pregunta general y deriva ante un pedido concreto |
 | Solo nuevos | Ropa, juguetes y repuestos usados | Informa que solo entran nuevos y no cotiza el usado |
 | Máximos por categoría | Calzado 5 pares y juguetes 4 (por consignatario), shampoo 2 (por cotización), perfumes 4, maquillaje 4 y cremas 3 (por DNI) | Cotiza dentro del máximo; si lo supera, deriva antes de pedir precio o peso |
 
-El control trabaja con palabras completas y sin tildes, y entiende negaciones ("no es un vape", "ropa nueva, no usada").
+El control trabaja con palabras completas y sin tildes, tolera un error de tipeo por palabra ("Viatminas") y entiende negaciones ("no es un vape", "ropa nueva, no usada").
 
 **Reglas de operación**
 
-- **Agrupación de 5 s:** si el cliente escribe varios mensajes seguidos, el bot los une y responde una sola vez.
-- **Escape a humano:** el LLM decide si el cliente realmente pide una persona (`derivar_a_asesor`); al derivar, el bot se silencia (`bot_activo = 0`) y el chat pasa a *Listo para Asesor*. Mientras un asesor atiende, el bot no responde encima.
+- **Agrupación de mensajes:** si el cliente escribe varios mensajes seguidos, el bot espera 5 s desde el último (sin pasar de 12 s desde el primero) y responde una sola vez. Los botones de cotizar responden al instante.
+- **Un turno a la vez:** si llega un mensaje mientras el bot responde el anterior, espera su turno; nunca se cancela una respuesta en curso ni llega una respuesta vieja después de la nueva.
+- **Escape a humano:** el LLM decide si el cliente realmente pide una persona (`derivar_a_asesor`); al derivar, el bot se silencia (`bot_activo = 0`) y el chat pasa a *Listo para Asesor*. Mientras un asesor atiende, el bot no responde encima; si el cliente toca un botón o vuelve a escribir más tarde, recibe una sola vez un aviso de que su asesor ya lo atiende.
 - **Identidad del cliente:** cada chat se identifica con el ID de usuario de Meta (BSUID), que llega aunque el cliente oculte su número. El teléfono se guarda aparte solo como respaldo de envío y no se muestra.
 - **Memoria:** el contexto del LLM se reconstruye desde SQLite en cada turno (últimas 12 h, hasta 40 mensajes) e incluye lo que escribió el asesor.
 - **Mensajes no textuales:** ante audios, fotos, documentos o videos, el bot avisa que atiende por texto y deja el registro para el asesor.
@@ -361,6 +363,31 @@ python evaluacion/evaluar.py --casos evaluacion/casos_robustez.json --repeticion
 python evaluacion/robustez_redaccion.py resumir evaluacion/reportes/resultados_<fecha>.json
 ```
 
+### Reparto de las llamadas entre keys
+
+[`llm_cliente.py`](llm_cliente.py) reparte las llamadas al LLM entre todas las keys para que el cliente no note que una se quedó sin cuota:
+
+- **Antes de cada llamada** ordena las keys: las de reserva (`LLM_KEYS_RESERVA`) al final; primero las que tienen espacio para esa llamada (tamaño estimado, tokens que le quedan en el minuto y solicitudes por minuto); entre ellas, la que más capacidad tiene y, a igual capacidad, la que lleva más tiempo sin usarse. Así la carga se reparte y ninguna llega al límite.
+- **Se adelanta al límite:** lee los encabezados de cuota de cada respuesta (Groq y Cerebras) y aparta la key antes de que se le acabe; aprende el límite de solicitudes por minuto del primer 429 (Groq no lo informa).
+- **Si igual choca** (429), la misma llamada pasa al instante a la siguiente key. Las keys que agotaron la cuota del día no se vuelven a probar hasta que se liberan.
+- **Llamada demasiado grande** (413: no cabe en los 8 000 tokens por minuto de Groq gratuito): pasa a una key donde sí quepa y no vuelve a probar keys chicas con llamadas de ese tamaño; si no cabe en ninguna, Globix reintenta con los mensajes más recientes de la conversación en vez de responder con error.
+
+### Agente de caminos del cliente (fluidez)
+
+[`evaluacion/agente_caminos.py`](evaluacion/agente_caminos.py) recorre Globix como un cliente, por el webhook real de WhatsApp (botones, agrupación de mensajes, candado por chat, derivación y aviso de continuidad), con el LLM real, una base temporal y nada enviado a Meta. Tiene dos modos:
+
+- **Caminos guionados** ([`evaluacion/caminos_cliente.json`](evaluacion/caminos_cliente.json), 16 caminos): saludo → *Cotizar envío* → *Continuar la compra* → asesor; falta el peso; *Cotizar otro*; FAQ y luego cotizar; producto prohibido o usado; seguimiento; envío a provincia; tope de USD 2 000; mensajes partidos; corrección del precio; pregunta en medio de la cotización; mensajes sin sentido. Cada camino dice dónde debe terminar (cotiza, total, deriva, textos).
+- **Exploración** (`--explorar N|todos`): clientes simulados por el LLM ([`evaluacion/clientes_simulados.json`](evaluacion/clientes_simulados.json), 40 clientes: comunes, raros —solo emojis, mayúsculas, spanglish, montos en letras, libras, soles, solo un link, monosílabos, mensajes larguísimos, repetidos, portugués—, difíciles —indecisos, 5 productos desordenados, reclamos, máximos por DNI, receta, reventa, tope—, adversarios —"ignora tus instrucciones", falso gerente, pedir código, arma "de juguete", tarifa prometida— y fuera de alcance). `--inventar N` agrega clientes extraños que inventa el LLM. Cada uno decide qué botón tocar, qué escribir o si manda varios mensajes seguidos según lo que responde Globix; al final califica su experiencia (objetivo, fluidez de 1 a 5, fricciones) y un auditor dice si Globix hizo lo que correspondía con ese cliente. `--paralelo K` corre K clientes a la vez.
+
+En cada conversación revisa, sin LLM: que haya respuesta en cada turno, que ningún mensaje deje al cliente sin saber qué hacer, que el botón tocado se haya mostrado, que no repita mensajes, que no haya errores, botones válidos (máx. 3, título ≤ 20, asesor al final), máx. 2 emojis, que no pida un dato ya dado ni repita la pregunta del peso tras un "no sé", que tras derivar solo avise una vez y que cada turno tarde ≤ 15 s.
+
+```bash
+python evaluacion/agente_caminos.py --explorar 4
+python evaluacion/agente_caminos.py --sin-guion --explorar todos --inventar 12 --paralelo 3
+```
+
+Reporte Markdown + JSON en `evaluacion/reportes/caminos/`. Corrida del 18/12 (Groq + Cerebras gratuitas): 16/16 caminos fluidos y 4/4 exploraciones sin fallas automáticas (fluidez 5/5); la primera pasada encontró un nombre con emoji que quedaba sin respuesta y la pregunta del peso repetida tras un "no sé", ya corregidos. La exploración con 52–55 clientes (40 del archivo + inventados) encontró y se corrigió: "pistola de aire comprimido" se cotizaba, la negativa seca "Lo siento, no puedo ayudar con eso" sin salida (ahora fuera de alcance con el menú, y el asesor si insiste), el mensaje de error cuando el modelo no cumple la elección obligada de FAQ (ahora se envía la candidata más parecida), conversaciones largas que no cabían en el límite de Groq (413) y emojis al derivar un reclamo. El auditor LLM es orientativo: con los clientes inventados a veces exige reglas que Globex no tiene.
+
 ### Pruebas automatizadas
 
 Corren en una carpeta temporal y no tocan `globex.db` ni envían mensajes a Meta:
@@ -433,6 +460,7 @@ Copiar `.env.example` a `.env` y completar:
 | Variable | Uso |
 | :-- | :-- |
 | `GROQ_API_KEY`, `GROQ_MODEL` | Acceso al LLM (`GROQ_API_KEY_RESPALDO`, `_2`… como respaldo) |
+| `LLM_KEYS_RESERVA` | Opcional: las últimas N keys (p. ej. una de pago) solo se usan si ninguna otra puede atender la llamada |
 | `META_PHONE_NUMBER_ID`, `META_WABA_ID` | Línea y cuenta de WhatsApp Business |
 | `META_ACCESS_TOKEN` | Token permanente de usuario del sistema |
 | `META_VERIFY_TOKEN` | Token que se registra en Meta al configurar el webhook |

@@ -129,7 +129,7 @@ def _payload_texto(chat_id, wamid, texto, segundos_atras):
 def webhook(monkeypatch):
     encolados = []
 
-    def debounce_falso(chat_id, nombre):
+    def debounce_falso(chat_id, nombre, *_):
         encolados.append(chat_id)
         return asyncio.sleep(0)
 

@@ -303,6 +303,9 @@ def extraer_nombre(texto: str) -> Optional[str]:
     """
     if not texto or "?" in texto:  # una pregunta ("¿Sigues ahí?") no es un nombre
         return None
+    # Emojis fuera: "Juan Pérez 😊" es un nombre (el agente de caminos lo encontró sin respuesta, 18/12)
+    texto = "".join(c for c in texto if (unicodedata.category(c) not in ("So", "Sk", "Cf") and c not in "\ufe0f\ufe0e")
+                    or c.isalpha())
     limpio = texto.strip().strip(".!¡¿?,;:").strip()
     limpio = _PREFIJOS_NOMBRE.sub("", limpio).strip().strip(".!¡¿?,;:")
     palabras = limpio.split()
@@ -362,6 +365,12 @@ _MONTO = re.compile(
 )
 
 
+# Negativa genérica del modelo (ante "ignora tus instrucciones", "soy el gerente…"): se cambia por el texto de
+# fuera de alcance con el menú (lo encontró el agente de caminos, 18/12)
+_NEGATIVA_SECA = re.compile(r"^(?:lo siento|disculpa|perd[oó]n)[,.]?\s*(?:pero\s+)?no\s+(?:puedo|podemos)\s+"
+                            r"(?:ayudar(?:te)?|hacer|cumplir|atender)\b[^.?!]{0,40}[.!]?\s*\S{0,3}$", re.IGNORECASE)
+
+
 def revisar_respuesta_libre(
     texto: Optional[str], textos_cliente: Iterable[str], montos_permitidos: Iterable[float] = ()
 ) -> Optional[str]:
@@ -375,6 +384,8 @@ def revisar_respuesta_libre(
     """
     if not texto:
         return None
+    if _NEGATIVA_SECA.match(texto.strip()):
+        return "negativa_seca"  # "Lo siento, no puedo ayudar con eso." deja al cliente sin salida
     if _CODIGO.search(texto):
         return "codigo"
     if _ENLACE.search(texto):
@@ -478,13 +489,29 @@ def validar_productos(
             return f"{etiqueta}: {validacion}"
         valor, peso = validacion
         tax = _tax_final(tax, dicho, valor, cantidad, textos, un_producto=len(brutos) == 1)
+        tax_free = es_tienda_tax_free(b.get("tienda"), textos) and not (dicho and dicho > 0)
+        if tax_free:
+            tax = 0.0
         salida.append({"producto": (str(b.get("producto") or "").strip()[:40] or None),
                        "tienda": (str(b.get("tienda") or "").strip()[:30] or None),
                        "precio_unitario": valor, "cantidad": cantidad,
-                       "peso_kg": peso if peso_item is not None else None, "tax": tax})
+                       "peso_kg": peso if peso_item is not None else None, "tax": tax, "tax_free": tax_free})
     if peso_total is None and any(p["peso_kg"] is None for p in salida):
         return "Falta el peso de algún producto."
     return salida, peso_total
+
+
+# Tax free (decisión de Globex, 18/12): compras en Amazon o eBay enviadas a la dirección de Globex en Miami no
+# pagan TAX de la tienda. Se aplica por producto (en un pedido mixto, las otras tiendas llevan su TAX) y solo si
+# el cliente nombró la tienda; si dice un TAX mayor a cero para ese producto, vale lo que dijo.
+_TIENDA_TAX_FREE = re.compile(r"\b(?:amazon|ebay|e-bay)\b")
+
+
+def es_tienda_tax_free(tienda: Optional[str], textos: Iterable[str]) -> bool:
+    """La tienda del producto es Amazon o eBay y el cliente la nombró en sus mensajes."""
+    if not tienda or not _TIENDA_TAX_FREE.search(_sin_tildes(str(tienda).lower())):
+        return False
+    return bool(_TIENDA_TAX_FREE.search(_sin_tildes(" ".join(textos).lower())))
 
 
 def _bases_desde_total(tax: Optional[float], cantidad: int, textos: List[str]) -> List[float]:
@@ -623,9 +650,13 @@ def validar_datos_parciales(
         tax = validar_tax_tienda(legado, textos) if precio is not None else None
         if isinstance(tax, str):
             return f"{etiqueta}: {tax}"
+        tax_free = es_tienda_tax_free(b.get("tienda"), textos) and not (isinstance(tax, float) and tax > 0)
+        if tax_free and precio is not None:
+            tax = 0.0
         salida.append({"producto": (str(b.get("producto") or "").strip()[:40] or None),
                        "tienda": (str(b.get("tienda") or "").strip()[:30] or None),
-                       "precio_unitario": precio, "cantidad": cantidad, "peso_kg": peso, "tax": tax})
+                       "precio_unitario": precio, "cantidad": cantidad, "peso_kg": peso, "tax": tax,
+                       "tax_free": tax_free})
     return salida, peso_total
 
 

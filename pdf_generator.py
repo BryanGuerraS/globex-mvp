@@ -119,64 +119,42 @@ def generar_pdf_cotizacion(chat_id: str, nombre_cliente: str, calculo: Dict[str,
     tributos = calculo.get("tributos_aprox", 0.0)
     total = calculo.get("costo_total", 0.0)
     tax = calculo.get("tax_tienda", 0.0)
-    detalle_tax = GlobexPricingEngine.detalle_tax(calculo)
 
-    tabla_cotizacion = [
-        ["CONCEPTO", "DETALLE / TASA", "IMPORTE (USD)"],
-    ]
+    # Solo concepto e importe (pedido de Globex, 18/12): sin explicaciones, fórmulas ni ejemplos junto a
+    # cada concepto. Los productos se identifican por nombre, tienda, cantidad y peso.
+    def _producto(nombre, tienda, cantidad, peso_kg):
+        partes = [nombre + (f" ({tienda})" if tienda else "")]
+        if cantidad and cantidad > 1:
+            partes.append(f"{cantidad} unid.")
+        if peso_kg is not None:
+            partes.append(f"{peso_kg:g} kg")
+        return " · ".join(partes)
+
+    tabla_cotizacion = [["CONCEPTO", "IMPORTE (USD)"]]
     cantidad = int(calculo.get("cantidad", 1))
     productos = calculo.get("productos") or []
-    if len(productos) > 1:  # pedido de varios productos: una fila por producto (formato del 14/11)
+    if productos:
         tabla_cotizacion += [
-            [f"{i}. {p['producto']}" + (f" ({p['tienda']})" if p.get("tienda") else ""),
-             GlobexPricingEngine.linea_producto(p), f"USD {p['total']:,.2f}"]
-            for i, p in enumerate(productos, 1)
+            [_producto(p["producto"], p.get("tienda"), p.get("cantidad"), p.get("peso_kg") if len(productos) > 1 else peso),
+             f"USD {p['valor']:,.2f}"]
+            for p in productos
         ]
-        tabla_cotizacion += [
-            ["Flete Aéreo Internacional", f"{peso_facturable:g} kg × USD 9.00/kg (peso total)", f"USD {flete:,.2f}"],
-            ["Desaduanaje", "Una vez por cotización", f"USD {tramite:,.2f}"],
-        ]
-    elif cantidad > 1:
-        tabla_cotizacion += [
-            ["Valor unitario", "Precio por unidad", f"USD {calculo.get('precio_unitario', 0.0):,.2f}"],
-            ["Cantidad", "Unidades", str(cantidad)],
-        ]
-    if len(productos) <= 1:
-        tabla_cotizacion += [
-        ["Total" if cantidad > 1 else "Valor Declarado del Producto (FOB)",
-         f"Valor unitario × cantidad ({peso} kg)" if cantidad > 1 else f"Mercancía declarada ({peso} kg)",
-         f"USD {val_prod:,.2f}"],
-        ["TAX de la tienda", (detalle_tax[:1].upper() + detalle_tax[1:]) if detalle_tax else "Indicado por el cliente",
-         f"USD {tax:,.2f}"],
-        ["Flete Aéreo Internacional", f"{peso_facturable:g} kg × USD 9.00/kg", f"USD {flete:,.2f}"],
-        ["Trámite aduanero", "Tarifa fija", f"USD {tramite:,.2f}"],
-        ]
-
-    if calculo.get("aplica_impuesto", False):
-        tabla_cotizacion.append([
-            "Tributos de Importación SUNAT",
-            "24 % de producto + TAX (USD 200 o más)",
-            f"USD {tributos:,.2f}"
-        ])
     else:
-        tabla_cotizacion.append([
-            "Tributos de Importación SUNAT",
-            "Exonerado (producto + TAX menor a USD 200)",
-            "USD 0.00"
-        ])
+        tabla_cotizacion.append([_producto("Producto", None, cantidad, peso), f"USD {val_prod:,.2f}"])
+    tabla_cotizacion += [
+        ["TAX de la tienda", f"USD {tax:,.2f}"],
+        ["Flete", f"USD {flete:,.2f}"],
+        ["Trámite aduanero", f"USD {tramite:,.2f}"],
+        ["Tributos de importación", f"USD {tributos if calculo.get('aplica_impuesto', False) else 0:,.2f}"],
+        ["TOTAL", f"USD {total:,.2f}"],
+    ]
 
-    tabla_cotizacion.append([
-        "TOTAL ESTIMADO DE LA OPERACIÓN",
-        "Producto + TAX + Flete + Trámite + Impuestos",
-        f"USD {total:,.2f}"
-    ])
-
-    t_calculo = Table(tabla_cotizacion, colWidths=[240, 180, 120])
+    t_calculo = Table(tabla_cotizacion, colWidths=[400, 140])
     t_calculo.setStyle(TableStyle([
         ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#1A2B4C")),
         ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
         ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
-        ('ALIGN', (2, 0), (2, -1), 'RIGHT'),
+        ('ALIGN', (1, 0), (1, -1), 'RIGHT'),
         ('GRID', (0, 0), (-1, -2), 0.5, colors.HexColor("#D1D5DB")),
         ('LINEBELOW', (0, -1), (-1, -1), 2, colors.HexColor("#1A2B4C")),
         ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold'),

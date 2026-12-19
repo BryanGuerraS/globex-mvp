@@ -143,3 +143,10 @@ def test_sin_regla_aplicable_devuelve_none():
 
 def test_sin_cantidad_se_mantiene_el_detalle_aprobado():
     assert "• Perfumes: 4" in verificar("¿Cuántos perfumes puedo traer?")["mensaje"]
+
+
+def test_pistola_de_aire_comprimido_es_arma_y_la_de_aire_caliente_no():
+    """Agente de caminos (18/12): 'pistola de aire comprimido' se cotizaba."""
+    from guardrails import verificar_mercancia_restringida as v
+    assert v("Quiero un envío de 0.5 kg de una pistola de aire comprimido")["tipo"] == "prohibido"
+    assert v("una pistola de aire caliente para manualidades de USD 25") is None

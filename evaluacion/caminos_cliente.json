@@ -1,0 +1,161 @@
+{
+  "descripcion": "Caminos que puede tomar un cliente en Globix (18/12). Los recorre evaluacion/agente_caminos.py por el webhook real, con el LLM real. 'boton' = título del botón que toca el cliente; 'texto' = lo que escribe; 'sin_esperar' = llega junto con el siguiente mensaje. Los totales salen del motor (pricing_engine). Escrito por Claude: es de desarrollo.",
+  "caminos": [
+    {
+      "id": "CAM-01",
+      "descripcion": "Saludo → Cotizar envío → datos completos → Continuar la compra → asesor → nombre",
+      "acciones": [
+        {"texto": "Hola"},
+        {"boton": "Cotizar envío"},
+        {"texto": "Zapatillas Nike de nike.com, 1 par, USD 120, pesan 1.2 kg"},
+        {"boton": "Continuar la compra"},
+        {"boton": "Hablar con asesor"},
+        {"texto": "Ana Torres"}
+      ],
+      "esperado": {"cotiza": true, "total_usd": 148.20, "deriva": true, "contiene": ["7270 NW 35th Terrace"],
+                   "max_turnos_hasta_cotizar": 3}
+    },
+    {
+      "id": "CAM-02",
+      "descripcion": "Cotizar envío → falta el peso → lo da → cotiza",
+      "acciones": [
+        {"texto": "Buenas tardes"},
+        {"boton": "Cotizar envío"},
+        {"texto": "Un set de ollas de Target, USD 90"},
+        {"texto": "Pesa como 0.5 kg"}
+      ],
+      "esperado": {"cotiza": true, "total_usd": 114.30, "deriva": false, "max_turnos_hasta_cotizar": 4}
+    },
+    {
+      "id": "CAM-03",
+      "descripcion": "Cotiza de entrada → Cotizar otro → producto de Amazon (tax free)",
+      "acciones": [
+        {"texto": "Quiero traer un iPad de USD 400 de Best Buy, pesa 0.8 kg"},
+        {"boton": "Cotizar otro"},
+        {"texto": "Unos audífonos Sony de Amazon, USD 60, 0.3 kg"}
+      ],
+      "esperado": {"cotiza": true, "total_usd": 78.00, "deriva": false, "contiene": ["548.72"],
+                   "max_turnos_hasta_cotizar": 1}
+    },
+    {
+      "id": "CAM-04",
+      "descripcion": "Pregunta frecuente → Cotizar envío → cotiza",
+      "acciones": [
+        {"texto": "¿Cuánto demora el envío a Lima?"},
+        {"boton": "Cotizar envío"},
+        {"texto": "Una casaca de Zara, USD 80, 1 kg"}
+      ],
+      "esperado": {"cotiza": true, "total_usd": 103.60, "deriva": false, "contiene": ["5 dias habiles"]}
+    },
+    {
+      "id": "CAM-05",
+      "descripcion": "Pide asesor de entrada → nombre → vuelve a escribir (no debe responder el bot)",
+      "acciones": [
+        {"texto": "Quiero hablar con un asesor por favor"},
+        {"texto": "Luis Pérez"},
+        {"texto": "¿Hola? ¿Alguien?"}
+      ],
+      "esperado": {"cotiza": false, "deriva": true}
+    },
+    {
+      "id": "CAM-06",
+      "descripcion": "Producto prohibido → cambia a uno permitido",
+      "acciones": [
+        {"texto": "Quiero traer un vape de USD 30"},
+        {"texto": "Ok, entonces unos audífonos JBL de Best Buy, USD 50, 0.4 kg"}
+      ],
+      "esperado": {"cotiza": true, "deriva": false}
+    },
+    {
+      "id": "CAM-07",
+      "descripcion": "Ropa usada: no se cotiza y el cliente no queda trabado",
+      "acciones": [
+        {"texto": "Quiero enviar 3 casacas usadas de USD 20 cada una, pesan 2 kg"}
+      ],
+      "esperado": {"cotiza": false, "deriva": false}
+    },
+    {
+      "id": "CAM-08",
+      "descripcion": "Seguimiento de un paquete ya despachado → deriva",
+      "acciones": [
+        {"texto": "¿Dónde está mi paquete? Lo compré la semana pasada y la tienda ya lo despachó a Miami"}
+      ],
+      "esperado": {"cotiza": false, "deriva": true}
+    },
+    {
+      "id": "CAM-09",
+      "descripcion": "Cotiza → quiere el envío a provincia → da sus datos → deriva",
+      "acciones": [
+        {"texto": "Cotízame unas zapatillas Adidas de USD 90 de adidas.com, 0.5 kg"},
+        {"texto": "Quiero que me lo envíen a Arequipa"},
+        {"texto": "María Quispe Mamani, DNI 45678912, agencia Shalom de Arequipa Centro"}
+      ],
+      "esperado": {"cotiza": true, "total_usd": 114.30, "deriva": true}
+    },
+    {
+      "id": "CAM-10",
+      "descripcion": "Pedido sobre el tope de USD 2 000 → deriva",
+      "acciones": [
+        {"texto": "Quiero traer una MacBook Pro de USD 2500 de Apple, pesa 2 kg"}
+      ],
+      "esperado": {"cotiza": false, "deriva": true}
+    },
+    {
+      "id": "CAM-11",
+      "descripcion": "Mensajes partidos que llegan juntos → una sola respuesta que cotiza",
+      "acciones": [
+        {"texto": "Hola, quiero cotizar", "sin_esperar": true},
+        {"texto": "una casaca de Zara de USD 80, 1 kg"}
+      ],
+      "esperado": {"cotiza": true, "total_usd": 103.60, "deriva": false, "max_turnos_hasta_cotizar": 2}
+    },
+    {
+      "id": "CAM-12",
+      "descripcion": "Cotiza → corrige el precio → vuelve a cotizar con el dato nuevo",
+      "acciones": [
+        {"texto": "Cotiza un perfume de USD 90 de Sephora, 0.5 kg"},
+        {"texto": "Perdón, me equivoqué: el precio es USD 100"}
+      ],
+      "esperado": {"cotiza": true, "total_usd": 125.00, "deriva": false}
+    },
+    {
+      "id": "CAM-13",
+      "descripcion": "Cotiza → agradece → cierre amable",
+      "acciones": [
+        {"texto": "Cuánto me sale traer una casaca de Zara de USD 80 que pesa 1 kg"},
+        {"texto": "Gracias!"}
+      ],
+      "esperado": {"cotiza": true, "deriva": false}
+    },
+    {
+      "id": "CAM-14",
+      "descripcion": "Pregunta en medio de la cotización → responde y retoma",
+      "acciones": [
+        {"texto": "Hola"},
+        {"boton": "Cotizar envío"},
+        {"texto": "Es para una tablet de Walmart de USD 300. ¿Cuánto demora en llegar?"},
+        {"texto": "Pesa 0.6 kg"}
+      ],
+      "esperado": {"cotiza": true, "total_usd": 416.04, "deriva": false}
+    },
+    {
+      "id": "CAM-15",
+      "descripcion": "¿Qué es Globex? → Cotizar envío",
+      "acciones": [
+        {"texto": "¿Qué es Globex?"},
+        {"boton": "Cotizar envío"}
+      ],
+      "esperado": {"cotiza": false, "deriva": false, "contiene": ["Globex"]}
+    },
+    {
+      "id": "CAM-16",
+      "descripcion": "Mensajes sin sentido → opciones de recuperación → Cotizar envío",
+      "acciones": [
+        {"texto": "asdfgh"},
+        {"texto": "???"},
+        {"boton": "Cotizar envío"}
+      ],
+      "esperado": {"cotiza": false, "deriva": false}
+    }
+  ]
+}

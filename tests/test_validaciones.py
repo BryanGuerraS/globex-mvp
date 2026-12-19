@@ -177,3 +177,11 @@ def test_precio_final_que_incluye_un_tax_con_decimales():
     from validaciones import validar_tax_tienda
     textos = ["El precio final de la compra es USD 53,00 y ya incluye USD 3,00 de TAX. Pesa 1,00 kg."]
     assert validar_tax_tienda({"sin_tax": True}, textos) == 0.0
+
+
+def test_nombre_con_emoji_se_reconoce():
+    """El agente de caminos (18/12): "Juan Pérez 😊" tras pedir el nombre quedaba sin respuesta."""
+    from validaciones import extraer_nombre
+    assert extraer_nombre("Juan Pérez 😊") == "Juan Pérez"
+    assert extraer_nombre("❤️ Lucía") == "Lucía"
+    assert extraer_nombre("ok 👍") is None

@@ -220,3 +220,124 @@ def test_cliente_mixto_usa_el_modelo_de_cada_proveedor():
     cliente = ClienteGroqConRespaldo([("groq 1", g, "openai/gpt-oss-120b"), ("cerebras 1", c, "gpt-oss-120b")])
     assert cliente.create(model="openai/gpt-oss-120b") == "respuesta de cerebras"
     assert vistos == [("groq", "openai/gpt-oss-120b"), ("cerebras", "gpt-oss-120b")]
+
+
+class FalsoConCuota:
+    """Cliente con encabezados de cuota, como el SDK real (with_raw_response)."""
+
+    def __init__(self, nombre, headers, total_tokens=3000):
+        self.nombre, self.headers, self.llamadas = nombre, headers, 0
+        self.total_tokens = total_tokens
+        self.chat = SimpleNamespace(completions=SimpleNamespace(with_raw_response=self))
+
+    def create(self, **kwargs):
+        self.llamadas += 1
+        respuesta = SimpleNamespace(texto=f"respuesta de {self.nombre}",
+                                    usage=SimpleNamespace(total_tokens=self.total_tokens))
+        return SimpleNamespace(headers=self.headers, parse=lambda: respuesta)
+
+
+def test_aparta_la_key_antes_de_agotar_los_tokens_del_minuto():
+    """18/12: si a la key no le alcanzan los tokens para otra llamada, la siguiente va directo a la otra key."""
+    reloj = Reloj()
+    p = FalsoConCuota("principal", {"x-ratelimit-remaining-tokens": "2000", "x-ratelimit-reset-tokens": "7.5s"})
+    r = FalsoConCuota("respaldo", {"x-ratelimit-remaining-tokens": "60000", "x-ratelimit-reset-tokens": "1s"})
+    c = ClienteGroqConRespaldo([("principal", p), ("respaldo", r)], reloj=reloj, dormir=lambda s: None)
+    assert c.create(model="m").texto == "respuesta de principal"
+    assert c.create(model="m").texto == "respuesta de respaldo" and p.llamadas == 1  # sin un 429 de por medio
+    reloj.t = 8.0
+    assert c.create(model="m").texto == "respuesta de principal"
+
+
+def test_aparta_la_key_sin_solicitudes_del_dia_con_encabezados_de_cerebras():
+    reloj = Reloj()
+    p = FalsoConCuota("principal", {"x-ratelimit-remaining-requests-day": "0",
+                                    "x-ratelimit-reset-requests-day": "3600.5"})
+    r = FalsoConCuota("respaldo", {})
+    c = ClienteGroqConRespaldo([("principal", p), ("respaldo", r)], reloj=reloj, dormir=lambda s: None)
+    c.create(model="m")
+    reloj.t = 100.0
+    assert c.create(model="m").texto == "respuesta de respaldo" and p.llamadas == 1
+
+
+def test_aprende_el_limite_por_minuto_y_no_vuelve_a_chocar():
+    """Groq no informa las solicitudes por minuto: se aprenden del primer 429 RPM y no se vuelve a chocar."""
+    rpm = ("Rate limit reached for model `openai/gpt-oss-120b` on requests per minute (RPM): Limit 10, Used 10, "
+           "Requested 1. Please try again in 6s.")
+    reloj = Reloj()
+
+    class Limitada(Falso):  # 2 solicitudes por minuto
+        def __init__(self, nombre):
+            super().__init__(nombre)
+            self.hechas, self.rechazos = [], 0
+
+        def create(self, **kwargs):
+            self.llamadas += 1
+            if len([t for t in self.hechas if reloj.t - t < 60]) >= 2:
+                self.rechazos += 1
+                raise _error_429(rpm)
+            self.hechas.append(reloj.t)
+            return f"respuesta de {self.nombre}"
+
+    p = Limitada("principal")
+    c = ClienteGroqConRespaldo([("principal", p), ("respaldo", Falso("respaldo"))], reloj=reloj,
+                               dormir=lambda s: None)
+    for minuto in (0, 70, 140):
+        for i in range(6):
+            reloj.t = minuto + i
+            c.create(model="m")
+    assert p.rechazos == 1  # el primero enseña el límite; después la key descansa sola
+
+
+def test_reparte_las_llamadas_entre_las_keys():
+    """Distribuidor (18/12): con capacidad igual, va rotando en vez de gastar siempre la primera."""
+    reloj = Reloj()
+    keys = [Falso(f"k{i}") for i in range(3)]
+    c = ClienteGroqConRespaldo([(k.nombre, k) for k in keys], reloj=reloj, dormir=lambda s: None)
+    for i in range(6):
+        reloj.t = i
+        c.create(model="m")
+    assert [k.llamadas for k in keys] == [2, 2, 2]
+
+
+def test_prefiere_la_key_con_mas_tokens_y_deja_la_reserva_al_final():
+    reloj = Reloj()
+    poca = FalsoConCuota("poca", {"x-ratelimit-remaining-tokens": "20000", "x-ratelimit-reset-tokens": "30s"})
+    mucha = FalsoConCuota("mucha", {"x-ratelimit-remaining-tokens": "90000", "x-ratelimit-reset-tokens": "30s"})
+    pago = FalsoConCuota("pago", {})
+    c = ClienteGroqConRespaldo([("poca", poca), ("mucha", mucha), ("pago", pago)], reloj=reloj,
+                               dormir=lambda s: None, reserva=1)
+    for i in range(4):
+        reloj.t = i
+        c.create(model="m", messages=[{"role": "user", "content": "hola"}])
+    assert pago.llamadas == 0 and mucha.llamadas >= 2
+
+
+def test_no_reintenta_en_keys_donde_la_llamada_no_cabe():
+    """413: la llamada no cabe en el límite de la key; las siguientes del mismo tamaño no la vuelven a probar."""
+    req = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+    from openai import APIStatusError
+
+    class Chica(Falso):
+        def create(self, **kwargs):
+            self.llamadas += 1
+            raise APIStatusError("Request too large", response=httpx.Response(413, request=req), body=None)
+
+    chica, grande = Chica("groq"), Falso("cerebras")
+    c = ClienteGroqConRespaldo([("groq", chica), ("cerebras", grande)], reloj=Reloj(), dormir=lambda s: None)
+    mensajes = [{"role": "user", "content": "x" * 40000}]
+    assert c.create(model="m", messages=mensajes) == "respuesta de cerebras"
+    assert c.create(model="m", messages=mensajes) == "respuesta de cerebras"
+    assert chica.llamadas == 1
+
+
+def test_keys_sin_cuota_del_dia_no_se_vuelven_a_probar():
+    """18/12: con todas las keys sin solicitudes del día, cada llamada recibía un 429 de cada una."""
+    rpd = ("Rate limit reached for model `openai/gpt-oss-120b` on requests per day (RPD): Limit 100, Used 100, "
+           "Requested 1. Please try again in 14m24s.")
+    keys = [Falso(f"k{i}", falla=True, error=_error_429(rpd)) for i in range(4)]
+    c = ClienteGroqConRespaldo([(k.nombre, k) for k in keys], reloj=Reloj(), dormir=lambda s: None)
+    for _ in range(3):
+        with pytest.raises(RateLimitError):
+            c.create(model="m")
+    assert [k.llamadas for k in keys] == [1, 1, 1, 1]  # un solo 429 por key, no uno por llamada

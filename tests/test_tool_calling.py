@@ -341,8 +341,11 @@ def test_nota_interna_no_llega_al_cliente(entorno):
     assert enviado == "¿Cuánto pesa aproximadamente en kg?"
 
 
-def test_prompt_pide_producto_precio_y_peso_juntos():
+def test_prompt_pide_los_datos_con_el_formato_sin_ejemplo():
+    """Formato para cotizar (Globex, 18/12): el mismo texto que envía el botón, sin un ejemplo ya escrito."""
     prompt = main.SYSTEM_PROMPT
-    assert "Cuéntame qué producto quieres traer, su precio en USD y cuánto pesa en kg" in prompt
+    assert main.TEXTO_FORMATO_COTIZAR.replace("\n", "\\n") in prompt.replace("\n", "\\n") or \
+        all(linea in prompt for linea in main.TEXTO_FORMATO_COTIZAR.split("\n"))
+    assert "Laptop Lenovo, USD 650" not in prompt
     assert "Nunca pidas el modelo" in prompt
     assert "modelo exacto" not in prompt
