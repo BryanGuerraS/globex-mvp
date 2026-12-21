@@ -7,6 +7,8 @@ Chatbot de **primera atención comercial por WhatsApp** para Globex Courier (imp
 
 El asistente, **Globix**, responde con información comercial aprobada por Globex, recopila los datos del pedido, emite una **cotización preliminar calculada por reglas (no por IA)** y deriva el caso al asesor con un resumen listo para continuar. Negociación, cierre de venta, verificación de pagos, embarques y liquidación quedan **fuera de alcance**: son trabajo del asesor.
 
+> **¿Eres un asistente de IA o un agente de código?** Antes de cambiar algo, lee [`AGENTS.md`](AGENTS.md): tiene las reglas y limitaciones del proyecto (archivos privados, textos y precios que no se cambian sin aprobación, quién es responsable de cada área y cómo entregar los cambios por rama y pull request). Las reglas por área están en [`.agents/rules/`](.agents/rules/) y la guía del equipo en [`docs/colaboracion_con_agentes.md`](docs/colaboracion_con_agentes.md).
+
 ---
 
 ## Contenido
@@ -554,7 +556,9 @@ globex-mvp/
 ├── scripts/datos_demo.py        # Base demo con conversaciones sintéticas para la prueba local
 ├── conocimiento/                # Base de respuestas aprobadas
 ├── evaluacion/                  # Scripts de evaluación, casos de prueba e informes
-├── docs/                        # Model Card, datasheet, riesgos y privacidad, guías de las APIs y plan de evaluación
+├── docs/                        # Model Card, datasheet, riesgos y privacidad, guías de las APIs y plan de evaluación y trabajo con agentes
+├── AGENTS.md                    # Reglas del proyecto para agentes de código (Antigravity, Claude, Codex…)
+├── .agents/                     # Reglas por área y procedimientos (skills) para los agentes
 ├── tests/                       # Pruebas automatizadas (pytest)
 ├── assets/                      # Logo y material gráfico de Globex
 ├── requirements.txt
