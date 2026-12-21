@@ -371,3 +371,20 @@ def test_herramienta_con_nombre_inventado_se_recupera_sin_error():
     class Otro(Error400):
         body = {"error": {"failed_generation": '{"name": "hackear", "arguments": {}}'}}
     assert main._llamada_recuperada(Otro()) is None
+
+
+def test_herramienta_recuperada_con_clave_parameters():
+    """También recupera llamadas cuyo JSON usa 'parameters' en vez de 'arguments'."""
+
+    class Error400(Exception):
+        body = {"error": {"code": "tool_use_failed",
+                          "failed_generation": '{"name": "search_faq", "parameters": {"consulta": "envíos"}}'}}
+
+        def __str__(self):
+            return "Error code: 400 - tool_use_failed"
+
+    recuperada = main._llamada_recuperada(Error400())
+    llamada = recuperada.choices[0].message.tool_calls[0]
+    assert llamada.function.name == "buscar_faq"
+    assert json.loads(llamada.function.arguments) == {"consulta": "envíos"}
+
