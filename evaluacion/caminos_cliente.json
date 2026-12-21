@@ -3,7 +3,7 @@
   "caminos": [
     {
       "id": "CAM-01",
-      "descripcion": "Saludo → Cotizar envío → datos completos → Continuar la compra → asesor → nombre",
+      "descripcion": "Saludo → Cotizar envío → datos completos → Continuar con la compra → asesor → nombre",
       "acciones": [
         {
           "texto": "Hola"
@@ -15,10 +15,10 @@
           "texto": "Zapatillas Nike de nike.com, 1 par, USD 120, pesan 1.2 kg"
         },
         {
-          "boton": "Continuar la compra"
+          "boton": "Continuar con la compra"
         },
         {
-          "boton": "Hablar con asesor"
+          "boton": "Hablar con un asesor"
         },
         {
           "texto": "Ana Torres"
@@ -60,13 +60,13 @@
     },
     {
       "id": "CAM-03",
-      "descripcion": "Cotiza de entrada → Cotizar otro → producto de Amazon (tax free)",
+      "descripcion": "Cotiza de entrada → Nueva cotización → producto de Amazon (tax free)",
       "acciones": [
         {
           "texto": "Quiero traer un iPad de USD 400 de Best Buy, pesa 0.8 kg"
         },
         {
-          "boton": "Cotizar otro"
+          "boton": "Nueva cotización"
         },
         {
           "texto": "Unos audífonos Sony de Amazon, USD 60, 0.3 kg"
@@ -344,6 +344,220 @@
         "contiene": [
           "no transporta"
         ]
+      }
+    },
+    {
+      "id": "CAM-19",
+      "descripcion": "Pregunta cómo cotizar varios → formato con ejemplos → envía dos productos → cotiza",
+      "acciones": [
+        {
+          "texto": "Hola, ¿cómo hago para cotizar varios productos?"
+        },
+        {
+          "texto": "Camiseta Nike, Nike.com, 2 unidades, USD 30 y 0,4 kg por unidad, TAX total USD 20\nAudífonos Sony, Amazon, 1 unidad, USD 120 en total, 0,25 kg, sin TAX"
+        }
+      ],
+      "esperado": {
+        "cotiza": true,
+        "total_usd": 266.45,
+        "deriva": false,
+        "contiene": [
+          "1. Camiseta Nike"
+        ]
+      }
+    },
+    {
+      "id": "CAM-20",
+      "descripcion": "Documento completo: cotiza dos → agrega → modifica 1 y 2 → confirma TAX → elimina el 3",
+      "acciones": [
+        {
+          "texto": "Hola"
+        },
+        {
+          "boton": "Cotizar envío"
+        },
+        {
+          "texto": "Camiseta Nike, Nike.com, 2 unidades, USD 30 y 0,4 kg por unidad, TAX total USD 20\nAudífonos Sony, Amazon, 1 unidad, USD 120 en total, 0,25 kg, sin TAX"
+        },
+        {
+          "boton": "Agregar más productos"
+        },
+        {
+          "texto": "Audífonos Apple, Amazon, 2 unidades, USD 100 y 0,3 kg por unidad"
+        },
+        {
+          "boton": "Modificar o eliminar"
+        },
+        {
+          "texto": "Modificar 1 y 2"
+        },
+        {
+          "texto": "Camiseta Nike, cantidad: 5, peso: 0,45 kg por unidad\nAudífonos Sony, precio: USD 115, peso: 0,30 kg"
+        },
+        {
+          "boton": "Sí, se mantiene"
+        },
+        {
+          "texto": "Eliminar 3"
+        },
+        {
+          "boton": "Sí, retirar"
+        }
+      ],
+      "esperado": {
+        "cotiza": true,
+        "total_usd": 385.35,
+        "deriva": false,
+        "contiene": [
+          "Agregué Audífonos Apple",
+          "sigue siendo USD 20.00",
+          "Retiré Audífonos Apple"
+        ]
+      }
+    },
+    {
+      "id": "CAM-21",
+      "descripcion": "Corrige con sus palabras, sin tocar el menú (cantidad y TAX nuevos)",
+      "acciones": [
+        {
+          "texto": "Camiseta Nike, Nike.com, 2 unidades, USD 30 y 0,4 kg por unidad, TAX total USD 20\nAudífonos Sony, Amazon, 1 unidad, USD 120 en total, 0,25 kg, sin TAX"
+        },
+        {
+          "texto": "mejor que sean 5 camisetas, el tax de esas 5 es 45 dólares"
+        }
+      ],
+      "esperado": {
+        "cotiza": true,
+        "total_usd": 419.85,
+        "deriva": false
+      }
+    },
+    {
+      "id": "CAM-22",
+      "descripcion": "Nueva cotización → vuelve a la primera → la retoma",
+      "acciones": [
+        {
+          "texto": "Camiseta Nike, Nike.com, 2 unidades, USD 30 y 0,4 kg por unidad, TAX total USD 20\nAudífonos Sony, Amazon, 1 unidad, USD 120 en total, 0,25 kg, sin TAX"
+        },
+        {
+          "boton": "Nueva cotización"
+        },
+        {
+          "texto": "Una taza de Target, USD 10, 1 kg"
+        },
+        {
+          "texto": "quiero volver a mi primera cotización"
+        },
+        {
+          "boton": "Sí, retomar"
+        }
+      ],
+      "esperado": {
+        "cotiza": true,
+        "total_usd": 266.45,
+        "deriva": false,
+        "contiene": [
+          "¿Retomo esta cotización?"
+        ]
+      }
+    },
+    {
+      "id": "CAM-23",
+      "descripcion": "No entiende el formato → paso a paso → cotiza",
+      "acciones": [
+        {
+          "texto": "Hola"
+        },
+        {
+          "boton": "Cotizar envío"
+        },
+        {
+          "texto": "No entiendo"
+        },
+        {
+          "texto": "Una cafetera"
+        },
+        {
+          "texto": "En Target"
+        },
+        {
+          "texto": "Solo una"
+        },
+        {
+          "texto": "60 dólares"
+        },
+        {
+          "texto": "Unos 2 kilos"
+        }
+      ],
+      "esperado": {
+        "cotiza": true,
+        "total_usd": 91.2,
+        "deriva": false,
+        "contiene": [
+          "¿Qué producto quieres traer?"
+        ]
+      }
+    },
+    {
+      "id": "CAM-24",
+      "descripcion": "Pregunta por provincia → flyer de tarifas; dirección → flyer de Miami",
+      "acciones": [
+        {
+          "texto": "¿Hacen envíos a Arequipa?"
+        },
+        {
+          "texto": "¿Y cuál es la dirección de Miami?"
+        }
+      ],
+      "esperado": {
+        "cotiza": false,
+        "deriva": false,
+        "contiene": [
+          "tarifas de envío a provincia por Shalom",
+          "Guarda esta imagen"
+        ]
+      }
+    },
+    {
+      "id": "CAM-25",
+      "descripcion": "No sabe el peso → puede mandar un aproximado o buscarlo → lo da → cotiza",
+      "acciones": [
+        {
+          "texto": "Quiero cotizar un juego de ollas de Target de USD 90"
+        },
+        {
+          "texto": "no sé cuánto pesa"
+        },
+        {
+          "texto": "según internet 3 kg"
+        }
+      ],
+      "esperado": {
+        "cotiza": true,
+        "total_usd": 132.3,
+        "deriva": false,
+        "contiene": [
+          "aproximado",
+          "internet"
+        ]
+      }
+    },
+    {
+      "id": "CAM-26",
+      "descripcion": "Cambia de tienda: de Target a Amazon → se retira el TAX de Target",
+      "acciones": [
+        {
+          "texto": "Una tablet de Target, USD 300, 0.6 kg, TAX USD 21"
+        },
+        {
+          "texto": "mejor la compro en Amazon"
+        }
+      ],
+      "esperado": {
+        "cotiza": true,
+        "total_usd": 390.0,
+        "deriva": false
       }
     }
   ]

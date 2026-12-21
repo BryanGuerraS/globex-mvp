@@ -96,21 +96,37 @@ def test_pedido_vigente_va_al_llm(api):  # noqa: F811
 
 
 def test_resumen_separa_cotizacion_previa_de_la_correccion(api):  # noqa: F811
+    """Un producto agregado que aún no se puede cotizar (falta su peso) no se mezcla con la cotización emitida."""
+    cliente, con_llm = api
+    con_llm([
+        _respuesta(tool_calls=[_tool_call("c1", "calcular_cotizacion", {"productos": [
+            {"producto": "zapatillas", "precio_unitario_usd": 120, "peso_kg": 1.5}]})]),
+        _respuesta(tool_calls=[_tool_call("r1", "registrar_datos_pedido", {"productos": [
+            {"producto": "taza", "precio_unitario_usd": 15}]})]),
+        _respuesta(content="¿Cuánto pesa la taza en kg? 😊"),
+    ])
+    r = cliente.post("/api/eval/caso", headers=KEY, json={
+        "corrida_id": "V2", "id": "VIG-2",
+        "mensajes": ["Unas zapatillas de 120 dólares, 1.5 kg", "Agrega también una taza de 15 dólares"]}).json()
+    texto = r["resumen_caso"]["texto"]
+    assert "*Pedido vigente (sin recotizar):* zapatillas 1 × USD 120.00, 1.5 kg, taza 1 × USD 15.00" in texto
+    assert "*Cotización previa:* total USD" in texto
+    assert [p["id"] for p in r["datos_recopilados"]["productos"]] == ["P1", "P2"]
+
+
+def test_una_correccion_se_recotiza_de_inmediato(api):  # noqa: F811
     cliente, con_llm = api
     con_llm([
         _respuesta(tool_calls=[_tool_call("c1", "calcular_cotizacion", {"productos": [
             {"producto": "zapatillas", "precio_unitario_usd": 120, "peso_kg": 1.5}]})]),
         _respuesta(tool_calls=[_tool_call("r1", "registrar_datos_pedido", {"productos": [
             {"producto": "zapatillas", "precio_unitario_usd": 140, "peso_kg": 1.5}]})]),
-        _respuesta(content="Entendido 😊"),
     ])
     r = cliente.post("/api/eval/caso", headers=KEY, json={
-        "corrida_id": "V2", "id": "VIG-2",
+        "corrida_id": "V2", "id": "VIG-3",
         "mensajes": ["Unas zapatillas de 120 dólares, 1.5 kg", "Perdón, en realidad cuestan 140 dólares"]}).json()
     texto = r["resumen_caso"]["texto"]
-    assert "*Pedido vigente (sin recotizar):* zapatillas 1 × USD 140.00, 1.5 kg" in texto
-    assert "*Cotización previa:* total USD" in texto and "USD 120.00" not in texto
-    assert r["datos_recopilados"]["productos"][0]["precio"] == 140.0
+    assert "*Cotización:* zapatillas 1 × USD 140.00" in texto and "sin recotizar" not in texto
     assert r["datos_recopilados"]["productos"][0]["id"] == "P1"
 
 

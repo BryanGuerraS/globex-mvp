@@ -73,7 +73,7 @@ def test_caminos_del_catalogo_son_validos():
     with open(ag.CAMINOS, encoding="utf-8") as f:
         caminos = json.load(f)["caminos"]
     titulos = {t for _, t in main.BOTONES_MENU + main.BOTONES_POST_COTIZACION + main.BOTONES_RECUPERACION
-               + main.BOTONES_POST_PASOS_COMPRA}
+               + main.BOTONES_EDICION}
     assert len({c["id"] for c in caminos}) == len(caminos)
     for c in caminos:
         assert c["acciones"] and c["esperado"]
@@ -100,7 +100,7 @@ def test_agente_recorre_el_webhook_real(monkeypatch, bloquear_meta):
         async with httpx.AsyncClient(transport=transporte, base_url="http://agente") as http:
             return await agente.conversar(http, "PE.agentetest1", [
                 {"texto": "Hola"}, {"boton": "Cotizar envío"}, {"texto": "Casaca de Zara, USD 80, 1 kg"},
-                {"boton": "Continuar la compra"}], "Cliente Prueba")
+                {"boton": "Continuar con la compra"}], "Cliente Prueba")
 
     conv = asyncio.run(correr())
     assert [t["boton_disponible"] for t in conv["turnos"]] == [None, True, None, True]

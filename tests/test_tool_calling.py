@@ -341,11 +341,13 @@ def test_nota_interna_no_llega_al_cliente(entorno):
     assert enviado == "¿Cuánto pesa aproximadamente en kg?"
 
 
-def test_prompt_pide_los_datos_con_el_formato_sin_ejemplo():
-    """Formato para cotizar (Globex, 18/12): el mismo texto que envía el botón, sin un ejemplo ya escrito."""
+def test_formato_para_cotizar_lo_envia_el_codigo(entorno):
+    """El formato con sus ejemplos es texto fijo: el LLM solo pide enviarlo (Globex, 21/12)."""
+    _, enviado = entorno("chat_formato", "quiero cotizar varios productos, ¿cómo hago?",
+                         [_respuesta(tool_calls=[_tool_call("f1", "enviar_formato_cotizacion", {})])])
+    assert enviado == main.TEXTO_FORMATO_COTIZAR
     prompt = main.SYSTEM_PROMPT
-    assert main.TEXTO_FORMATO_COTIZAR.replace("\n", "\\n") in prompt.replace("\n", "\\n") or \
-        all(linea in prompt for linea in main.TEXTO_FORMATO_COTIZAR.split("\n"))
+    assert "enviar_formato_cotizacion" in prompt
     assert "Laptop Lenovo, USD 650" not in prompt
     assert "Nunca pidas el modelo" in prompt
     assert "modelo exacto" not in prompt

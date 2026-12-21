@@ -75,10 +75,13 @@ from metricas import (
     resumir_revisiones,
 )
 import borrador
+import edicion_pedido as edicion
 import envio_provincia
 import faq_globex
 from resumen_caso import construir_resumen
 from validaciones import (
+    numeros_en_texto,
+    validar_cambio_pedido,
     extraer_nombre,
     nombre_en_frase,
     limpiar_respuesta_llm,
@@ -210,22 +213,20 @@ REGLAS DE DISEÑO CONVERSACIONAL (MOBILE-FIRST):
    Atiende directamente, sin menús.
 
    - CUADRANTE 1 [COTIZACIÓN COURIER (Happy Path)]:
-     a) Si el cliente quiere cotizar pero no dio datos, envía este formato tal cual, sin ejemplos (salvo que pida un descuento o una tarifa especial o acordada: entonces llama a 'derivar_a_asesor', regla 4):
-        "¡Claro! 😊 Para cotizar, envíame estos datos de cada producto:\n• Producto\n• Tienda donde lo compras\n• Cantidad\n• Precio en USD (dime si es por unidad o el total)\n• Peso en kg, si lo conoces (por unidad o total)\n• TAX de la tienda, si lo conoces"
-        Si ya dio algunos datos, pide solo los que faltan.
+     a) Si el cliente quiere cotizar pero no dio datos, o pregunta cómo cotizar uno o varios productos, llama a 'enviar_formato_cotizacion' (salvo que pida un descuento o una tarifa especial o acordada: entonces llama a 'derivar_a_asesor', regla 4).
+        Si ya dio datos, aprovéchalos aunque vengan en otro orden o en varios mensajes: pregunta UNA sola vez por lo que falte o sea ambiguo y continúa con lo que tengas.
      b) Con producto, precio y peso: llama de inmediato a 'calcular_cotizacion' e incluye el nombre del producto.
         Esto vale aunque el cliente no diga "cotizar" ni "quiero traer": un mensaje como "Unas zapatillas de 90 dólares, 1 kg" ya es un pedido de cotización.
         Cualquier artículo cuenta como producto (ropa, hogar, decoración, etc.), no solo tecnología. Nunca vuelvas a pedir un dato que el cliente ya dio.
      c) Si dio producto y precio pero NO el peso: llama a 'consultar_peso_producto'.
         - Si el catálogo encuentra el producto, cotiza con ese peso.
         - Si no lo encuentra, pide solo el peso, con este texto exacto: "¿Cuánto pesa aproximadamente en kg? 📦"
-          Solo si el cliente duda o pregunta cómo saberlo, explica que un estimado está bien y que el peso final se confirma en el almacén de Miami.
-          Si ya lo pediste y el cliente dice que no lo sabe, NO repitas la pregunta: explica en una o dos líneas que basta un estimado, que el peso final se confirma en el almacén de Miami, y ofrécele que un asesor lo ayude si prefiere.
+          Si el cliente duda, pregunta cómo saberlo o dice que no lo sabe, NO repitas la pregunta: dile que puede enviarte un peso aproximado, o buscar en internet el peso del producto y escribirte el que le salga, y que el peso final se confirma en el almacén de Miami.
      d) Si falta el precio, pide solo el precio en USD.
      Si de verdad tienes que pedirle un dato al cliente (el catálogo no tenía el peso, o falta el precio), primero llama a 'registrar_datos_pedido' con todo lo que ya dio (producto, tienda, precio, cantidad, peso, TAX; null lo que falta). Nunca la uses en lugar de 'consultar_peso_producto': si falta el peso, el catálogo va primero.
-     e) Si el cliente corrige un dato de una cotización anterior ("perdón, pesa 3 kg", "me equivoqué, cuesta 80 dólares", "mejor la compro en eBay"), vuelve a llamar a 'calcular_cotizacion' con el dato corregido y los demás datos que ya dio en la conversación. No vuelvas a pedir lo que ya dijo.
-        Distingue corregir, agregar y retirar: corregir el precio de la mochila cambia ESA mochila (no agrega otra); "agrégale unos audífonos" suma un producto; "ya no quiero el polo" lo quita; "en realidad prefiero el Samsung", "mejor cotízame la tablet" o "en vez de eso" CAMBIA el producto anterior por el nuevo (no los sumes), salvo que diga "también", "además" o "los dos". Pasa SIEMPRE el pedido completo vigente en 'productos', exactamente como quedó, con la tienda de cada producto (el TAX depende de la tienda).
-     f) Pedido nuevo: si el cliente escribe "Quiero cotizar otro producto" o toca "Cotizar otro", empieza un pedido NUEVO: no incluyas productos ni montos de pedidos anteriores. Si en cambio quiere corregir la cotización anterior, corrígela (regla e).
+     e) Cambios al pedido. Si el PEDIDO VIGENTE ya está cotizado y el cliente corrige un dato ("perdón, pesa 3 kg", "que sean 5", "mejor la compro en eBay"), quita unidades o elimina un producto, llama a 'editar_pedido' con el N.º del producto y SOLO lo que cambia, con los números tal como los dijo (sin multiplicar): el sistema conserva lo demás, pregunta lo necesario y recalcula. Si aún no está cotizado, usa 'calcular_cotizacion' o 'registrar_datos_pedido' con el dato corregido y los demás que ya dio. No vuelvas a pedir lo que ya dijo.
+        Distingue corregir, agregar y retirar: "agrégale unos audífonos" suma un producto ('calcular_cotizacion'); "ya no quiero el polo" lo quita ('editar_pedido'); "en realidad prefiero el Samsung", "mejor cotízame la tablet" o "en vez de eso" CAMBIA el producto anterior por el nuevo ('calcular_cotizacion' solo con el nuevo), salvo que diga "también", "además" o "los dos". Pasa la tienda de cada producto (el TAX depende de la tienda).
+     f) Cotización nueva: si el cliente quiere empezar otra desde cero, no incluyas productos ni montos anteriores. Si pide volver a una cotización anterior ("mi primera cotización", "la de ayer"), llama a 'retomar_cotizacion'.
      g) Si el cliente pregunta algo en medio de una cotización (el TAX, el peso, cómo comprar), respóndelo y conserva el pedido: después puede seguir sin volver a enviar todo.
      Nunca pidas el modelo, la marca, la cantidad de piezas ni otros detalles para estimar el peso.
 
@@ -346,7 +347,7 @@ TOOLS = [
                                 "cantidad": {"type": ["integer", "null"],
                                              "description": "Unidades, solo si el precio que dio el cliente es por unidad. Si dio el precio total, null."},
                                 "peso_kg": {"type": ["number", "null"],
-                                            "description": "Peso de ese producto en kg (con caja). null si el cliente solo dio un peso total."},
+                                            "description": "Peso en kg de todas las unidades de ese producto (con caja). null si el cliente solo dio un peso para todo el pedido."},
                                 "tax_tienda_usd": {"type": ["number", "null"],
                                                    "description": "TAX de ese producto en USD, solo si el cliente dice el monto."},
                                 "sin_tax": {"type": ["boolean", "null"],
@@ -359,6 +360,60 @@ TOOLS = [
                                       "description": "Peso total del pedido, solo si el cliente dio un único peso para todo."},
                 },
                 "required": ["productos"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "enviar_formato_cotizacion",
+            "description": "Envía la lista de datos y los ejemplos para cotizar uno o varios productos. Úsala cuando quiere cotizar y aún no dio ningún dato, o pregunta cómo hacerlo.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "editar_pedido",
+            "description": "Cambia o elimina productos de la cotización ya emitida. Pasa solo lo que cambia, con los números tal como los dijo el cliente.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "cambios": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "numero": {"type": "integer", "description": "N.º del producto en el PEDIDO VIGENTE."},
+                                "accion": {"type": ["string", "null"], "description": "'modificar' o 'eliminar'."},
+                                "producto": {"type": ["string", "null"], "description": "Nombre nuevo, solo si lo cambia."},
+                                "tienda": {"type": ["string", "null"]},
+                                "cantidad": {"type": ["integer", "null"], "description": "Unidades totales que quedan."},
+                                "sumar_unidades": {"type": ["integer", "null"],
+                                                   "description": "Solo si dice cuántas más o cuántas menos (2 = dos más, -1 = quita una)."},
+                                "precio_usd": {"type": ["number", "null"]},
+                                "precio_es": {"type": ["string", "null"], "description": "'unidad' o 'total', si lo aclara."},
+                                "peso_kg": {"type": ["number", "null"]},
+                                "peso_es": {"type": ["string", "null"], "description": "'unidad' o 'total', si lo aclara."},
+                                "tax_usd": {"type": ["number", "null"], "description": "TAX total del producto, en USD."},
+                            },
+                            "required": ["numero"],
+                        },
+                    },
+                },
+                "required": ["cambios"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "retomar_cotizacion",
+            "description": "Vuelve a una de las COTIZACIONES ANTERIORES del cliente (el sistema se la muestra y le pide confirmar).",
+            "parameters": {
+                "type": "object",
+                "properties": {"numero": {"type": ["integer", "null"],
+                                          "description": "N.º de la cotización, por su número, fecha o productos. null si no está claro."}},
             },
         },
     },
@@ -692,7 +747,11 @@ async def enviar_proforma_imagen(chat_id: str, resultado: Dict, estado: Dict) ->
     """
     try:
         leyenda = LEYENDA_PROFORMA
-        if resultado.get("tax_free"):  # antes de la cotización: zona tax free de Amazon/eBay
+        if estado.get("cambios"):  # cotización actualizada: qué cambió, en el mismo mensaje
+            leyenda = f"✅ *Actualicé tu cotización:*\n{estado['cambios']}\n\n{LEYENDA_PROFORMA}"[:1000]
+        # Antes de la cotización, una vez por pedido: zona tax free de Amazon/eBay
+        if resultado.get("tax_free") and not (borrador.leer(chat_id) or {}).get("aviso_tax_free"):
+            borrador.fijar(chat_id, aviso_tax_free=True)
             registrar_mensaje_saliente(chat_id, "bot", TEXTO_TAX_FREE, None)
             await send_meta_whatsapp_message(chat_id, TEXTO_TAX_FREE)
         if es_chat_prueba(chat_id):  # sin imagen ni subida a Meta: se devuelve el desglose en texto
@@ -721,14 +780,64 @@ async def enviar_proforma_imagen(chat_id: str, resultado: Dict, estado: Dict) ->
     registrar_mensaje_saliente(chat_id, "bot", texto_registro, resultado)
     await enviar_y_registrar_menu(
         chat_id,
-        f"Total estimado: *USD {resultado['costo_total']:,.2f}*. ¿Qué deseas hacer ahora? 😊",
+        f"Total estimado: *USD {resultado['costo_total']:,.2f}*. {TEXTO_MENU_COTIZACION} 😊",
         BOTONES_POST_COTIZACION,
     )
     return True
 
 
-FLYER_SHALOM = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "flyers",
-                            "flyer_shalom_datos_agencia.jpg")
+_CARPETA_FLYERS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "flyers")
+FLYER_SHALOM = os.path.join(_CARPETA_FLYERS, "flyer_shalom_datos_agencia.jpg")
+# Cada flyer va en el momento en que el cliente usa ese dato, una vez por conversación, y siempre acompañado del
+# texto: la imagen se guarda y se reenvía; el texto se puede copiar en la tienda. No van en la bienvenida ni junto
+# a la proforma (dos imágenes seguidas esconden el total), ni en un reclamo o cuando ya atiende el asesor.
+FLYERS = {
+    # Al continuar la compra o preguntar la dirección: es cuando la escribe en la tienda
+    "direccion_miami": ("flyer_direccion_miami.jpg", "📍 Guarda esta imagen: es la dirección que pondrás en la tienda."),
+    # Al preguntar por envíos a provincia: tarifas de un vistazo. El flyer con los datos de la agencia
+    # (FLYER_SHALOM) va después, cuando ya pide enviar su pedido.
+    "tarifas_provincia": ("flyer_shalom_tarifas_provincia.jpg", "🚚 Estas son las tarifas de envío a provincia por Shalom."),
+}
+# Respuestas que dan la dirección completa o los envíos a provincia en general (ids de la base aprobada)
+_FAQ_CON_FLYER = {"direccion_miami": ("KB-direccion_miami", "G001", "G002", "G005", "G009"),
+                  "tarifas_provincia": ("KB-cobertura_provincias", "G020")}
+_OTRA_EMPRESA = re.compile(r"\b(?:olva|marvisur|cruz del sur|flores|serpost|urbano|scharff|otra (?:empresa|agencia))\b")
+HORAS_ENTRE_FLYERS = 12
+
+
+def flyer_de_respuesta(respuesta: str, texto_cliente: str) -> Optional[str]:
+    """Flyer que corresponde a la respuesta aprobada que se está enviando (None si ninguno)."""
+    for clave, ids in _FAQ_CON_FLYER.items():
+        if any(faq_globex.entradas()[i]["respuesta"] in (respuesta or "") for i in ids if i in faq_globex.entradas()):
+            if clave == "tarifas_provincia" and _OTRA_EMPRESA.search((texto_cliente or "").lower()):
+                return None  # preguntó por otra empresa: las tarifas de Shalom no aplican
+            return clave
+    return None
+
+
+async def enviar_flyer(chat_id: str, clave: str) -> bool:
+    """Flyer oficial, una vez cada 12 h por chat. Si falla, la conversación sigue con el texto de siempre."""
+    archivo, leyenda = FLYERS[clave]
+    marca = f"[Flyer: {clave}]"
+    for m in reversed(obtener_mensajes_chat(chat_id)):
+        if (m.get("texto") or "").startswith(marca):
+            minutos = _minutos_desde(m.get("timestamp"))
+            if minutos is None or minutos < HORAS_ENTRE_FLYERS * 60:
+                return False
+            break
+    try:
+        if es_chat_prueba(chat_id):
+            enviado = await _enviar(chat_id, {"type": "text", "text": {"body": f"{marca} {leyenda}"}})
+        else:
+            with open(os.path.join(_CARPETA_FLYERS, archivo), "rb") as f:
+                media_id = await _subir_media_meta(f.read(), "image/jpeg", archivo)
+            enviado = bool(media_id) and await send_meta_image(chat_id, media_id, leyenda)
+    except Exception as e:
+        print(f"Error enviando el flyer {clave}: {e}")
+        return False
+    if enviado:
+        registrar_mensaje_saliente(chat_id, "bot", f"{marca} {leyenda}", None)
+    return bool(enviado)
 
 
 def leyenda_flyer_shalom(empresa: Optional[str]) -> str:
@@ -781,27 +890,46 @@ async def marcar_leido_y_escribiendo(id_mensaje: str):
 # y el rastreo de un paquete lo atiende un asesor (no hay rastreo automático).
 BOTONES_MENU = [("cotizar", "Cotizar envío")]
 # "Hablar con asesor" siempre al final de las opciones (pedido del usuario, 18/12)
-# "Continuar la compra" reemplaza a "¿Cómo compro?" (pedido del usuario, 18/12): da los pasos y la dirección
-# de Miami al instante, sin LLM. "como_compro" se sigue atendiendo igual (botones de mensajes ya enviados).
-BOTONES_POST_COTIZACION = [("cotizar_otro", "Cotizar otro"), ("continuar_compra", "Continuar la compra"),
-                           ("asesor", "Hablar con asesor")]
-BOTONES_POST_PASOS_COMPRA = [("cotizar_otro", "Cotizar otro"), ("asesor", "Hablar con asesor")]
+# Menú de la cotización (documento de Miguel, 21/12): cinco opciones, siempre en el mismo orden y con el asesor
+# al final. Son más de tres, así que van como lista de WhatsApp y también numeradas en el texto: el cliente puede
+# tocar, escribir el número o el nombre. "cotizar_otro" y "como_compro" conservan su id (mensajes ya enviados).
+BOTONES_POST_COTIZACION = [("agregar", "Agregar más productos"), ("modificar", "Modificar o eliminar"),
+                           ("cotizar_otro", "Nueva cotización"), ("continuar_compra", "Continuar con la compra"),
+                           ("asesor", "Hablar con un asesor")]
+NOMBRE_COMPLETO_OPCION = {"modificar": "Modificar o eliminar productos"}  # la fila admite 24 caracteres
+BOTONES_CONFIRMAR_ELIMINAR = [("edit_si", "Sí, retirar"), ("edit_no", "No, conservar")]
+BOTONES_CONFIRMAR_TOTALES = [("edit_si", "Sí, se mantiene"), ("edit_no", "No, cambió")]
+BOTONES_CONFIRMAR_RETOMAR = [("edit_si", "Sí, retomar"), ("edit_no", "No, dejarla")]
+BOTONES_EDICION = BOTONES_CONFIRMAR_ELIMINAR + BOTONES_CONFIRMAR_TOTALES + BOTONES_CONFIRMAR_RETOMAR
 BOTONES_RECUPERACION = [("cotizar", "Cotizar envío"), ("asesor", "Hablar con asesor")]
 # Después de una FAQ: la respuesta va sola y luego esta pregunta con botones (aprobado 05/11)
 TEXTO_CIERRE_FAQ = "¿Te ayudo con algo más? 😊"
 BOTONES_POST_FAQ = [("cotizar", "Cotizar envío")]  # asesor solo tras cotizar
 
-# Formato para cotizar (pedido de Globex, 18/12): sin ejemplo ya escrito; aclara si precio y peso son por
-# unidad o del pedido. Se envía al instante al tocar "Cotizar envío" o "Cotizar otro" (sin pasar por el LLM).
+# Formato para cotizar con dos ejemplos (documento de Miguel, 21/12): Miguel tuvo que preguntar cómo cotizar varios
+# productos. El TAX va siempre como importe en USD, nunca en porcentaje. Se envía al instante, sin LLM.
 TEXTO_FORMATO_COTIZAR = (
-    "¡Claro! 😊 Para cotizar, envíame estos datos de cada producto:\n"
+    "¡Claro! 😊 Para cotizar, envíame los datos de cada producto (un producto por línea):\n"
     "• Producto\n"
     "• Tienda donde lo compras\n"
     "• Cantidad\n"
     "• Precio en USD (dime si es por unidad o el total)\n"
     "• Peso en kg, si lo conoces (por unidad o total)\n"
-    "• TAX de la tienda, si lo conoces"
+    "• TAX de la tienda en USD, si lo conoces\n\n"
+    "Ejemplo:\n"
+    "1. Camiseta Nike, Nike.com, 2 unidades, USD 30 y 0.4 kg por unidad, TAX total USD 20\n"
+    "2. Audífonos Sony, Amazon, 1 unidad, USD 120 en total, 0.25 kg, sin TAX"
 )
+TEXTO_PASO_A_PASO = "Vamos paso a paso 😊 ¿Qué producto quieres traer?"
+TEXTO_PESO_DESCONOCIDO = ("No te preocupes 😊 Puedes enviarme un peso aproximado, o buscar en internet cuánto pesa el "
+                          "producto y escribirme el que te salga. El peso final se confirma en nuestro almacén de Miami.")
+TEXTO_PESO_CON_ASESOR = "Si no encuentras el peso, un asesor puede ayudarte a estimarlo para completar tu cotización."
+TEXTO_MENU_COTIZACION = "¿Qué deseas hacer ahora?"
+TEXTO_COTIZACION_VACIA = "Tu cotización quedó vacía. ¿Qué producto deseas cotizar ahora?"
+TEXTO_SIN_COTIZACION = "No encuentro una cotización tuya en este chat, así que empecemos una nueva.\n\n"
+TEXTO_CAMBIO_CANCELADO = "Listo, tu cotización quedó como estaba."
+TEXTO_DERIVACION_COTIZACION = "Te comunicaré con un asesor y le enviaré tu cotización actualizada junto con tu consulta."
+TEXTO_SEGUIR_EDITANDO = "Cuando quieras, seguimos con los cambios de tu cotización."
 # Si el chat lo atiende un asesor y el cliente escribe o toca un botón: se le avisa una vez, sin que el bot
 # responda en paralelo con el asesor.
 TEXTO_CONTINUIDAD = ("Tu caso ya lo está atendiendo un asesor de Globex por este chat 🙌. Te responderá en breve; "
@@ -820,7 +948,11 @@ FILAS_OTRAS_CONSULTAS = [
 # Lo que "dice" el cliente al tocar cada opción (entra al flujo normal como texto).
 TEXTO_POR_OPCION = {
     "cotizar": "Quiero cotizar un envío",
-    "cotizar_otro": "Quiero cotizar otro producto",
+    "agregar": "Quiero agregar más productos",
+    "modificar": "Quiero modificar o eliminar productos",
+    "cotizar_otro": "Quiero una nueva cotización",
+    "edit_si": "Sí",
+    "edit_no": "No",
     "rastrear": "Quiero rastrear un paquete",
     "como_compro": "Quiero saber cómo funciona el proceso para comprar",
     "continuar_compra": "Quiero continuar con la compra",
@@ -848,14 +980,29 @@ def interactivo_botones(cuerpo: str, botones) -> Dict:
     }
 
 
-def interactivo_lista(cuerpo: str, boton: str, filas) -> Dict:
+def cuerpo_menu(cuerpo: str, opciones) -> str:
+    """Con más de tres opciones, el texto las lleva numeradas (se pueden escribir sin abrir la lista)."""
+    if len(opciones) <= 3:
+        return cuerpo
+    return cuerpo + "\n\n" + "\n".join(f"{i}. {NOMBRE_COMPLETO_OPCION.get(id_, titulo)}"
+                                       for i, (id_, titulo) in enumerate(opciones, 1))
+
+
+def interactivo_menu(cuerpo: str, opciones) -> Dict:
+    """Botones (hasta 3) o lista numerada, según cuántas opciones haya."""
+    if len(opciones) <= 3:
+        return interactivo_botones(cuerpo, opciones)
+    return interactivo_lista(cuerpo_menu(cuerpo, opciones), "Ver opciones", opciones, "Tu cotización")
+
+
+def interactivo_lista(cuerpo: str, boton: str, filas, seccion: str = "Consultas") -> Dict:
     return {
         "type": "list",
         "body": {"text": cuerpo},
         "action": {
             "button": boton,
             "sections": [
-                {"title": "Consultas", "rows": [{"id": id_, "title": t} for id_, t in filas]}
+                {"title": seccion, "rows": [{"id": id_, "title": t} for id_, t in filas]}
             ],
         },
     }
@@ -868,7 +1015,7 @@ def texto_para_registro(cuerpo: str, opciones) -> str:
 
 async def enviar_y_registrar_menu(chat_id: str, cuerpo: str, botones):
     registrar_mensaje_saliente(chat_id, "bot", texto_para_registro(cuerpo, botones), None)
-    await send_meta_interactive(chat_id, interactivo_botones(cuerpo, botones))
+    await send_meta_interactive(chat_id, interactivo_menu(cuerpo, botones))
 
 
 OPCIONES_PASOS_COMPRA = ("continuar_compra", "como_compro")
@@ -880,7 +1027,10 @@ async def enviar_pasos_compra(chat_id: str):
     pasos = TEXTO_INTRO_PASOS_COMPRA + KB_GLOBEX["como_funciona"]["contenido"]
     registrar_mensaje_saliente(chat_id, "bot", pasos, None)
     await send_meta_whatsapp_message(chat_id, pasos)
-    await enviar_y_registrar_menu(chat_id, KB_GLOBEX["direccion_miami"]["contenido"], BOTONES_POST_PASOS_COMPRA)
+    await enviar_flyer(chat_id, "direccion_miami")
+    direccion = KB_GLOBEX["direccion_miami"]["contenido"]
+    opciones = BOTONES_POST_COTIZACION if borrador.cotizado(borrador.leer(chat_id)) else BOTONES_RECUPERACION
+    await enviar_y_registrar_menu(chat_id, f"{direccion}\n\n{TEXTO_MENU_COTIZACION}", opciones)
 
 
 async def enviar_lista_otras_consultas(chat_id: str):
@@ -948,8 +1098,7 @@ def texto_bienvenida(nombre: Optional[str], primer_contacto: bool) -> str:
     return (
         "¡Hola! 👋 Soy *Globix*, el asistente virtual de Globex Courier. Cotizo tus compras en EE. UU. "
         "al instante y resuelvo tus dudas.\n\n"
-        "¿En qué te ayudo?\n\n"
-        '_También puedes escribirme directo: "iPhone 15, USD 900, 0.5 kg"._'
+        "¿En qué te ayudo?"
     )
 
 
@@ -1253,6 +1402,466 @@ def _borrador_de_intento(chat_id: str, args: Dict, textos_cliente: List[str], es
         print(f"Error guardando el borrador: {e}")
 
 
+def emitir_cotizacion(chat_id: str, productos: List[Dict], peso_total: Optional[float], datos_pedido: Dict,
+                      estado: Dict, textos_cliente: List[str]):
+    """Controles de mercancía, máximos y tope, y cálculo del motor. La usan calcular_cotizacion y la edición."""
+    # El producto puede venir de un mensaje anterior: se revisa de nuevo antes de cotizar (guía §3.7)
+    usado = borrador.texto_usado(chat_id)
+    for prod in productos:
+        alerta = verificar_mercancia_restringida(prod["producto"] or "")
+        if not alerta and usado and _sigue_siendo_usado(prod["producto"], usado, textos_cliente):
+            alerta = {"restringido": True, "tipo": "solo_nuevos", **SOLO_NUEVOS}
+        if alerta:
+            print(f"🚨 [Guardrail al cotizar] {alerta['entidad']} ({prod['producto']}) en [{chat_id}]")
+            borrador.registrar_intento(chat_id, {"aceptada": False, "error": f"mercancía: {alerta['entidad']}",
+                                                 "total_usd": None})
+            return {"bloqueado_guardrail": True}, aplicar_guardrail(chat_id, alerta)
+    # Máximo por DNI: cada producto con su propia cantidad (con su nombre si lo dio el LLM)
+    for prod in productos:
+        limite = limite_por_dni_excedido([prod["producto"]] if prod["producto"] else textos_cliente,
+                                         prod["cantidad"])
+        if limite:
+            return {"derivado": True}, derivar_por_limite(chat_id, limite)
+    if GlobexPricingEngine.requiere_asesor_pedido(productos):
+        print(f"💼 [Tope USD {GlobexPricingEngine.LIMITE_COTIZACION_AUTOMATICA:,.0f}] el pedido (+ TAX) supera el cálculo automático en [{chat_id}]")
+        actualizar_clasificacion_chat(
+            chat_id, servicio="Cotización Courier (alto valor)", estado="Listo para Asesor", paso=4
+        )
+        actualizar_estado_chat(chat_id, nuevo_estado="Listo para Asesor", bot_activo=0)
+        # El resumen aún no ve esta llamada en las métricas: los datos del pedido van en el detalle
+        registrar_derivacion(chat_id, "tope", "; ".join(describir_producto(prod) for prod in productos))
+        return {"derivado": True}, con_pedido_de_nombre(TEXTO_TOPE, chat_id)
+    resultado = GlobexPricingEngine.calcular_pedido(productos, peso_total)
+    estado["resultado_calculo"] = resultado
+    borrador.guardar(chat_id, {**datos_pedido, "edicion": None, "paso_a_paso": None}, {"aceptada": True, "error": None,
+                                             "total_usd": resultado["costo_total"],
+                                             "lineas": datos_pedido["lineas"], "peso_total_kg": peso_total,
+                                             "fecha": ahora().strftime("%Y-%m-%d %H:%M:%S")})
+    actualizar_clasificacion_chat(chat_id, servicio="Cotización Courier", paso=3)
+    # Lo entendido queda solo en el registro interno (el cliente ve la proforma, sin "Entendí")
+    pesos = [prod["peso_kg"] for prod in productos if prod["peso_kg"] is not None] + \
+        ([peso_total] if peso_total is not None else [])
+    peso_de_catalogo = any(abs(x - r) < 1e-9 for x in pesos for r in estado["pesos_referenciales"])
+    respuesta = GlobexPricingEngine.formatear_mensaje_whatsapp(resultado)
+    if resultado.get("tax_free"):
+        respuesta = f"{TEXTO_TAX_FREE}\n\n{respuesta}"  # en el texto de respaldo, antes del desglose
+    estado["menu"] = BOTONES_POST_COTIZACION
+    estado["confirmacion"] = "; ".join(describir_producto(prod, estado["pesos_referenciales"])
+                                       for prod in productos) + (
+        f"; peso total {peso_total:g} kg" if peso_total is not None else "")
+    nombres = [prod["producto"] for prod in productos if prod["producto"]]
+    estado["producto"] = (nombres[0] if len(productos) == 1 else
+                          f"{len(productos)} productos: {', '.join(nombres)}"[:60]) if nombres else None
+    estado["peso_estimado"] = peso_de_catalogo
+    return {"cotizacion_emitida": True}, respuesta
+
+
+# ✏️ EDICIÓN DE LA COTIZACIÓN (agregar, modificar, eliminar y retomar; textos y reglas en edicion_pedido.py)
+_AGREGA_EXPLICITO = re.compile(r"\b(?:agr[eé]g\w*|a[ñn][aá]d\w*|tambi[eé]n|adem[aá]s|s[uú]mal\w*|incluye\s+tambi[eé]n)\b")
+
+
+def _con_menu_de_cotizacion(chat_id: str, texto: str, estado: Dict):
+    """Cierra un paso de la edición con el total vigente y las cinco opciones."""
+    total = ((borrador.leer(chat_id) or {}).get("ultima_cotizacion") or {}).get("total_usd")
+    estado["menu"] = BOTONES_POST_COTIZACION
+    vigente = f" Total estimado: *USD {total:,.2f}*." if total else ""
+    return {"edicion": True}, f"{texto}{vigente}\n\n{TEXTO_MENU_COTIZACION}"
+
+
+def _guardar_y_emitir(chat_id: str, lineas: List[Dict], peso_total: Optional[float], estado: Dict, textos: List[str]):
+    """Recalcula con las líneas ya validadas; si un producto no se admite, la cotización anterior queda intacta."""
+    previo = borrador.leer(chat_id) or {}
+    base = (previo.get("edicion") or {}).get("respaldo")
+    datos = {"lineas": lineas, "peso_total_kg": peso_total, "pendientes": borrador.pendientes_de(lineas, peso_total),
+             "edicion": None}
+    borrador.guardar(chat_id, datos, {"aceptada": True, "error": None, "total_usd": None})
+    datos["lineas"] = borrador.leer(chat_id)["lineas"]
+    resultado, texto = emitir_cotizacion(chat_id, edicion.productos_para_motor(datos["lineas"]), peso_total, datos,
+                                         estado, textos)
+    if "bloqueado_guardrail" in resultado:
+        borrador.restaurar(chat_id, {**previo, **(base or {})})
+        if esta_bot_activo(chat_id):
+            _, cierre = _con_menu_de_cotizacion(chat_id, "Tu cotización anterior sigue igual.", estado)
+            texto = f"{texto}\n\n{cierre}"
+    return resultado, texto
+
+
+def avanzar_edicion(chat_id: str, estado: Dict, textos: List[str]):
+    """Siguiente paso de una edición: una pregunta por vez y, cuando no queda ninguna, la cotización actualizada."""
+    b = borrador.leer(chat_id) or {}
+    e = b.get("edicion") or {}
+    lineas = e.get("propuesta") or []
+    peso_total = b.get("peso_total_kg")
+    if e.get("duplicado"):
+        ids = e["duplicado"]["ids"]
+        indices = [i for i, l in enumerate(b["lineas"]) if l["id"] in ids]
+        borrador.fijar(chat_id, edicion={**e, "modo": "elegir_duplicado"})
+        return {"edicion": True}, ("Tienes más de un producto con ese nombre. ¿Cuál deseas cambiar? Escríbeme su "
+                                   f"número.\n\n{edicion.lista(b['lineas'], True, indices)}")
+    if e.get("eliminar"):
+        borrador.fijar(chat_id, edicion={**e, "modo": "confirmar_eliminar"})
+        estado["menu"] = BOTONES_CONFIRMAR_ELIMINAR
+        return {"edicion": True}, edicion.texto_confirmar_eliminar(lineas, e["eliminar"])
+    if e.get("dudas") and not e.get("preguntado"):
+        borrador.fijar(chat_id, edicion={**e, "modo": "confirmar_totales", "preguntado": 1})
+        estado["menu"] = BOTONES_CONFIRMAR_TOTALES
+        return {"edicion": True}, edicion.texto_dudas(e["dudas"], lineas)
+    if not lineas:
+        borrador.reiniciar(chat_id)  # la que tenía queda archivada, por si quiere retomarla
+        return {"edicion": True}, TEXTO_COTIZACION_VACIA
+    if lineas == b.get("lineas"):
+        borrador.fijar(chat_id, edicion=None)
+        return _con_menu_de_cotizacion(chat_id, "Listo, conservé tu pedido completo.", estado)
+    # Si el cliente solo dio el peso de todo el pedido, al quitar o cambiar unidades hay que preguntarlo
+    if peso_total is not None and all(l.get("peso_kg") is not None for l in lineas):
+        peso_total = None
+    if peso_total is not None and "peso_total" not in e and (
+            [(l["id"], l["cantidad"]) for l in lineas] != [(l["id"], l["cantidad"]) for l in b["lineas"]]):
+        borrador.fijar(chat_id, edicion={**e, "modo": "pedir_peso_total"})
+        return {"edicion": True}, ("¿Cuánto pesa ahora todo el pedido, en kg? Puede ser un aproximado; antes eran "
+                                   f"{peso_total:g} kg.")
+    if peso_total is not None:
+        peso_total = e.get("peso_total", peso_total)
+    estado["cambios"] = edicion.resumen_cambios(b.get("lineas", []), lineas)
+    return _guardar_y_emitir(chat_id, lineas, peso_total, estado, textos)
+
+
+def _iniciar_edicion(chat_id: str, accion: str, indices: List[int], estado: Dict, textos: List[str]):
+    b = borrador.leer(chat_id) or {}
+    e = b.get("edicion") or {}
+    lineas = b["lineas"]
+    ids = [lineas[i]["id"] for i in indices]
+    propuesta = e.get("propuesta") or lineas
+    if accion == "eliminar":
+        borrador.fijar(chat_id, edicion={"propuesta": propuesta, "eliminar": ids, "dudas": e.get("dudas", [])})
+        return avanzar_edicion(chat_id, estado, textos)
+    borrador.fijar(chat_id, edicion={"modo": "modificar", "ids": ids, "propuesta": propuesta})
+    return {"edicion": True}, edicion.texto_modificar(lineas, indices)
+
+
+def editar_pedido(chat_id: str, args: Dict, texto: str, textos: List[str], estado: Dict):
+    """Herramienta 'editar_pedido': el LLM dice QUÉ cambia y el código lo aplica sobre el pedido guardado."""
+    b = borrador.leer(chat_id) or {}
+    if not borrador.cotizado(b):
+        return {"error": "Aún no hay una cotización emitida: usa calcular_cotizacion o registrar_datos_pedido."}, None
+    cambios = args.get("cambios")
+    if not isinstance(cambios, list) or not cambios:
+        return {"error": "Pasa en 'cambios' al menos un producto con lo que cambia."}, None
+    e = dict(b.get("edicion") or {})
+    base = b["lineas"]
+    propuesta = list(e.get("propuesta") or base)
+    dudas, eliminar = list(e.get("dudas") or []), list(e.get("eliminar") or [])
+    recientes = textos[-3:] if e.get("modo") else [texto]
+    e.pop("duplicado", None)
+    for c in cambios:
+        numero = c.get("numero") if isinstance(c, dict) else None
+        if not isinstance(numero, int) or not 1 <= numero <= len(base):
+            return {"error": f"'numero' debe ser el N.º del producto en el pedido vigente (1 a {len(base)})."}, None
+        original = base[numero - 1]
+        # Dos productos con el mismo nombre: solo se elige uno si el cliente dio su número
+        iguales = [l["id"] for l in base if borrador._clave(l.get("producto")) == borrador._clave(original.get("producto"))]
+        elegido = original["id"] in (e.get("ids") or []) and len(set(iguales) & set(e.get("ids") or [])) == 1
+        dijo_numero = re.search(rf"(?:^|\b(?:n[°º.]?|n[uú]mero|producto|el|la)\s*){numero}(?![\d.,]*\d)\b", texto.lower())
+        ambiguo = len(iguales) > 1 and not elegido and not dijo_numero
+        borra = str(c.get("accion") or "").lower().startswith("elim")
+        actual = next((l for l in propuesta if l["id"] == original["id"]), original)
+        c = edicion.solo_lo_que_cambia(actual, c)
+        validado = {} if borra else validar_cambio_pedido(c, recientes)
+        if isinstance(validado, str):
+            return {"error": f"N.º {numero}: {validado}"}, None
+        if ambiguo:
+            e["duplicado"] = {"ids": iguales, "cambio": validado, "eliminar": borra}
+            continue
+        propuesta, dudas, eliminar = _aplicar_a_propuesta(propuesta, dudas, eliminar, original["id"], validado, borra)
+    nueva = {**e, "propuesta": propuesta, "dudas": dudas, "eliminar": eliminar}
+    if e.get("modo") == "agregar":
+        nueva.pop("respaldo", None)
+    borrador.fijar(chat_id, edicion=nueva)
+    return avanzar_edicion(chat_id, estado, textos)
+
+
+def _aplicar_a_propuesta(propuesta, dudas, eliminar, id_: str, cambio: Dict, borra: bool):
+    """Un cambio ya validado sobre la línea `id_` de la propuesta (las demás no se tocan)."""
+    linea = next((l for l in propuesta if l["id"] == id_), None)
+    if linea is None:
+        return propuesta, dudas, eliminar
+    if cambio.get("sumar_unidades"):
+        cambio = {**cambio, "cantidad": (linea.get("cantidad") or 1) + cambio["sumar_unidades"]}
+        borra = borra or cambio["cantidad"] < 1
+    if borra:
+        return propuesta, [d for d in dudas if d["id"] != id_], list(dict.fromkeys(eliminar + [id_]))
+    nueva, pendientes = edicion.aplicar_cambio(linea, cambio)
+    dados = {c for c in ("tax", "precio", "peso") if cambio.get(c) is not None}
+    dudas = [d for d in dudas if d["id"] != id_ or d["campo"] not in dados] + pendientes
+    dudas = list({(d["id"], d["campo"]): d for d in dudas}.values())
+    return [nueva if l["id"] == id_ else l for l in propuesta], dudas, eliminar
+
+
+def agregar_al_pedido(chat_id: str, args: Dict, texto: str, textos: List[str], estado: Dict, parcial: bool):
+    """Suma productos nuevos a la cotización: los que ya estaban no se vuelven a leer ni a validar."""
+    b = borrador.leer(chat_id) or {}
+    e = b.get("edicion") or {}
+    respaldo = e.get("respaldo") or {k: b.get(k) for k in ("lineas", "peso_total_kg", "ultima_cotizacion", "pendientes")}
+    base = respaldo["lineas"]
+    mensaje = set(edicion.normalizar(texto).split())
+
+    def iguales(p):
+        return [l for l in base if borrador._clave(l.get("producto")) == borrador._clave(p.get("producto"))
+                and (not p.get("tienda") or not l.get("tienda")
+                     or borrador._clave(l["tienda"]) == borrador._clave(p["tienda"]))]
+    brutos = [p for p in (args.get("productos") or []) if isinstance(p, dict)]
+    # El LLM a veces repite los que ya estaban: solo cuentan los que el cliente nombra en este mensaje
+    nuevos = [p for p in brutos if not iguales(p)
+              or set(edicion.normalizar(p.get("producto")).split()) <= mensaje]
+    if not nuevos:
+        return {"error": "Esos productos ya están en la cotización. Pasa solo los nuevos."}, None
+    datos_nuevos = {"productos": nuevos, "peso_total_kg": args.get("peso_total_kg")}
+    validacion = (validar_datos_parciales if parcial else validar_productos)(
+        datos_nuevos, textos, estado["pesos_referenciales"])
+    if isinstance(validacion, str):
+        return {"error": validacion}, None
+    items, peso_nuevos = validacion
+    if peso_nuevos is not None and len(items) == 1:
+        items[0]["peso_kg"], peso_nuevos = peso_nuevos, None
+    nuevas = borrador.construir(items, nuevos, peso_nuevos, estado["pesos_referenciales"], textos)["lineas"]
+    ultimo = max([int(l["id"][1:]) for l in base] or [0])
+    for i, l in enumerate(nuevas, 1):
+        l["id"] = f"P{ultimo + i}"
+    en_edicion = {"modo": "agregar", "respaldo": respaldo}
+    peso_total = None
+    if respaldo.get("peso_total_kg") is not None:  # el pedido tenía un solo peso para todo
+        peso_total = respaldo["peso_total_kg"] + (peso_nuevos or sum(l["peso_kg"] or 0 for l in nuevas))
+    elif peso_nuevos is not None:
+        peso_total = sum(l["peso_kg"] or 0 for l in base) + peso_nuevos
+    repetida = next(((n, iguales({"producto": n["producto"], "tienda": n["tienda"]})[0]) for n in nuevas
+                     if iguales({"producto": n["producto"], "tienda": n["tienda"]})), None)
+    if repetida and not parcial and not re.search(r"\bm[aá]s\b|\botr[oa]s?\b", texto.lower()):
+        nueva, previa = repetida
+        borrador.fijar(chat_id, edicion={**en_edicion, "modo": "confirmar_duplicado", "nuevas": nuevas,
+                                         "par": [nueva["id"], previa["id"]], "peso_total": peso_total})
+        cantidad = nueva["cantidad"]
+        estado["menu"] = [("edit_si", f"Agregar {cantidad} más"), ("edit_no", f"Dejar {cantidad} en total")]
+        return {"edicion": True}, (f"Ya tienes {edicion.unidades(previa['cantidad'])} de {edicion.nombre_de(previa)}. "
+                                   f"¿Quieres agregar {cantidad} más o dejar {cantidad} en total?")
+    if repetida and not parcial:
+        nuevas, base = _unir_repetida(base, nuevas, repetida[0]["id"], repetida[1]["id"], sumar=True)
+    lineas = base + nuevas
+    if parcial:
+        faltan = borrador.pendientes_de(lineas, peso_total)
+        borrador.fijar(chat_id, lineas=lineas, peso_total_kg=peso_total, pendientes=faltan, edicion=en_edicion)
+        return {"registrado": True, "faltan": faltan,
+                "instruccion": "Pide solo lo que falta de los productos nuevos, en un mensaje. Con todo completo, "
+                               "llama a calcular_cotizacion solo con los productos nuevos."}, None
+    estado["cambios"] = edicion.resumen_cambios(respaldo["lineas"], lineas)
+    borrador.fijar(chat_id, edicion=en_edicion)
+    return _guardar_y_emitir(chat_id, lineas, peso_total, estado, textos)
+
+
+def _unir_repetida(base: List[Dict], nuevas: List[Dict], id_nueva: str, id_previa: str, sumar: bool):
+    """(nuevas, base) con el producto repetido sumado al que ya estaba, o reemplazándolo ("dejar 2 en total")."""
+    nueva = next(l for l in nuevas if l["id"] == id_nueva)
+    previa = next(l for l in base if l["id"] == id_previa)
+    resto = [l for l in nuevas if l["id"] != id_nueva]
+    if not sumar:
+        return resto, [{**nueva, "id": id_previa} if l["id"] == id_previa else l for l in base]
+    iguales = (previa["precio_unitario_usd"] == nueva["precio_unitario_usd"]
+               and previa["tax"]["estado"] == nueva["tax"]["estado"]
+               and None not in (previa["peso_kg"], nueva["peso_kg"]))
+    if not iguales:  # otro precio u otro TAX: va en su propia línea, sin mezclar importes
+        return nuevas, base
+    montos = [l["tax"].get("monto_usd") for l in (previa, nueva)]
+    unida = {**previa, "cantidad": previa["cantidad"] + nueva["cantidad"],
+             "peso_kg": round(previa["peso_kg"] + nueva["peso_kg"], 4),
+             "tax": {**previa["tax"], "monto_usd": None if None in montos else round(sum(montos), 2)}}
+    return resto, [unida if l["id"] == id_previa else l for l in base]
+
+
+def retomar_cotizacion(chat_id: str, numero, texto: str, estado: Dict):
+    """El cliente quiere volver a una cotización anterior: se le muestra y se confirma antes de cambiar nada."""
+    anteriores = (borrador.leer(chat_id) or {}).get("anteriores") or []
+    if not anteriores:
+        return {"error": "El cliente no tiene cotizaciones anteriores en este chat: díselo y ofrécele una nueva."}, None
+    t = edicion.normalizar(texto)
+    elegida = next((c for c in anteriores if c["numero"] == numero), None)
+    if elegida is None and re.search(r"\bprimer[ao]?\b", t):
+        elegida = min(anteriores, key=lambda c: c["numero"])
+    if elegida is None and (len(anteriores) == 1 or re.search(r"\b(?:anterior|ultima)\b", t)):
+        elegida = max(anteriores, key=lambda c: c["numero"])
+    if elegida is None:
+        borrador.fijar(chat_id, edicion={"modo": "elegir_cotizacion"})
+        return {"edicion": True}, edicion.texto_elegir_cotizacion(anteriores)
+    borrador.fijar(chat_id, edicion={"modo": "confirmar_retomar", "numero": elegida["numero"]})
+    estado["menu"] = BOTONES_CONFIRMAR_RETOMAR
+    return {"edicion": True}, edicion.texto_confirmar_retomar(elegida)
+
+
+def ultimo_mensaje_del_bot(chat_id: str) -> str:
+    return next((m["texto"] or "" for m in reversed(obtener_mensajes_chat(chat_id))
+                 if (m.get("emisor") or "").startswith("bot")), "")
+
+
+def _numero_unico(texto: str) -> Optional[float]:
+    """El número de una respuesta corta ("ahora son 45 dólares"); None si hay varios o el mensaje es largo."""
+    numeros = numeros_en_texto([texto])
+    return numeros[0] if len(set(numeros)) == 1 and len(texto.split()) <= 7 else None
+
+
+def atender_edicion(chat_id: str, texto: str, textos: List[str], estado: Dict):
+    """Respuestas inequívocas de la edición, sin LLM. None = el mensaje lo interpreta el LLM."""
+    b = borrador.leer(chat_id) or {}
+    e = b.get("edicion") or {}
+    modo = e.get("modo")
+    previo = ultimo_mensaje_del_bot(chat_id)
+
+    # No sabe el peso: cómo conseguirlo, una vez; si vuelve a decirlo, se le ofrece el asesor
+    if (edicion.no_sabe(texto) and len(texto.split()) <= 12 and not numeros_en_texto([texto]) and not modo
+            and any(p.endswith(": peso en kg") for p in b.get("pendientes") or [])
+            and re.search(r"pes[oa]|kg", (previo + texto).lower())):
+        if TEXTO_PESO_DESCONOCIDO in previo:
+            estado["menu"] = BOTONES_RECUPERACION[1:]
+            return {"edicion": True}, TEXTO_PESO_CON_ASESOR
+        return {"pide_formato": True}, TEXTO_PESO_DESCONOCIDO
+    if edicion.no_entiende(texto):
+        if previo == TEXTO_FORMATO_COTIZAR or modo == "agregar":
+            borrador.fijar(chat_id, paso_a_paso=True)
+            return {"edicion": True}, TEXTO_PASO_A_PASO
+        if modo in ("modificar", "elegir"):
+            ids = e.get("ids") or []
+            return {"edicion": True}, edicion.texto_explicar_cambio(
+                b["lineas"], [i for i, l in enumerate(b["lineas"]) if l["id"] in ids])
+        return None
+    if modo and edicion.es_cancelar(texto):
+        if e.get("respaldo"):
+            borrador.restaurar(chat_id, {**b, **e["respaldo"]})
+        else:
+            borrador.fijar(chat_id, edicion=None)
+        return _con_menu_de_cotizacion(chat_id, TEXTO_CAMBIO_CANCELADO, estado)
+
+    si, no = edicion.es_si(texto), edicion.es_no(texto)
+    if modo == "confirmar_eliminar" and (si or no):
+        propuesta = [l for l in e["propuesta"] if not (si and l["id"] in e["eliminar"])]
+        borrador.fijar(chat_id, edicion={**e, "propuesta": propuesta, "eliminar": []})
+        return avanzar_edicion(chat_id, estado, textos)
+    if modo == "confirmar_totales":
+        valor = _numero_unico(texto) if len(e["dudas"]) == 1 else None
+        if si or valor is not None or edicion.no_sabe(texto) or (no and e.get("preguntado", 0) > 1):
+            propuesta = e["propuesta"]
+            for d in e["dudas"] if not si else []:
+                propuesta = [edicion.resolver_duda(l, d["campo"], valor) if l["id"] == d["id"] else l for l in propuesta]
+            borrador.fijar(chat_id, edicion={**e, "propuesta": propuesta, "dudas": []})
+            return avanzar_edicion(chat_id, estado, textos)
+        if no:
+            borrador.fijar(chat_id, edicion={**e, "preguntado": 2})
+            return {"edicion": True}, edicion.texto_pedir_duda(e["dudas"], e["propuesta"])
+    if modo == "confirmar_duplicado":
+        t = edicion.normalizar(texto)
+        sumar = si or bool(re.search(r"\bmas\b", t))
+        if sumar or no or re.search(r"\b(?:total|dejar?)\b", t):
+            base = e["respaldo"]["lineas"]
+            nuevas, base = _unir_repetida(base, e["nuevas"], *e["par"], sumar=sumar)
+            estado["cambios"] = edicion.resumen_cambios(e["respaldo"]["lineas"], base + nuevas)
+            return _guardar_y_emitir(chat_id, base + nuevas, e.get("peso_total") if sumar else None, estado, textos)
+    if modo == "confirmar_retomar" and (si or no):
+        if no:
+            borrador.fijar(chat_id, edicion=None)
+            if borrador.cotizado(b):
+                return _con_menu_de_cotizacion(chat_id, "De acuerdo, seguimos con tu cotización actual.", estado)
+            return {"edicion": True}, "De acuerdo, seguimos con la nueva. ¿Qué producto deseas cotizar?"
+        datos = borrador.retomar(chat_id, e["numero"])
+        if datos:
+            return _guardar_y_emitir(chat_id, datos["lineas"], datos["peso_total_kg"], estado, textos)
+    if modo == "pedir_peso_total":
+        valor = _numero_unico(texto)
+        if valor or edicion.no_sabe(texto):
+            borrador.fijar(chat_id, edicion={**e, "peso_total": valor or b["peso_total_kg"]})
+            return avanzar_edicion(chat_id, estado, textos)
+
+    numeros = edicion.solo_numeros(texto)
+    if numeros and modo == "elegir_cotizacion":
+        if any(c["numero"] == numeros[0] for c in b.get("anteriores") or []):
+            return retomar_cotizacion(chat_id, numeros[0], texto, estado)
+    lineas = b.get("lineas") or []
+    if numeros and all(1 <= n <= len(lineas) for n in numeros):
+        if modo == "elegir_duplicado" and lineas[numeros[0] - 1]["id"] in e["duplicado"]["ids"]:
+            d = e["duplicado"]
+            propuesta, dudas, eliminar = _aplicar_a_propuesta(
+                e["propuesta"], e.get("dudas", []), e.get("eliminar", []), lineas[numeros[0] - 1]["id"], d["cambio"],
+                d["eliminar"])
+            borrador.fijar(chat_id, edicion={"propuesta": propuesta, "dudas": dudas, "eliminar": eliminar})
+            return avanzar_edicion(chat_id, estado, textos)
+        if modo == "elegir":
+            return _iniciar_edicion(chat_id, e.get("accion") or "modificar", [n - 1 for n in numeros], estado, textos)
+        if modo == "modificar" and len(e.get("ids") or []) > 1 and len(numeros) == 1:
+            borrador.fijar(chat_id, edicion={**e, "ids": [lineas[numeros[0] - 1]["id"]]})
+            return {"edicion": True}, edicion.texto_explicar_cambio(lineas, [numeros[0] - 1])
+
+    orden = edicion.instruccion(texto, lineas) if borrador.cotizado(b) else None
+    if orden:
+        accion, indices = orden
+        if indices:
+            return _iniciar_edicion(chat_id, accion, indices, estado, textos)
+        borrador.fijar(chat_id, edicion={"modo": "elegir", "accion": accion, "propuesta": e.get("propuesta")})
+        if indices is None:
+            hay = "1 producto" if len(lineas) == 1 else f"{len(lineas)} productos"
+            return {"edicion": True}, (f"Tu cotización tiene {hay}. ¿Cuál deseas "
+                                       f"{'cambiar' if accion == 'modificar' else 'eliminar'}?\n\n{edicion.lista(lineas, True)}")
+        return {"edicion": True}, (f"¿Qué productos deseas {'cambiar' if accion == 'modificar' else 'eliminar'}? "
+                                   f"Escríbeme su número o su nombre.\n\n{edicion.lista(lineas, True)}")
+    return None
+
+
+async def atender_opcion(chat_id: str, sender_name: str, opcion: str) -> Optional[str]:
+    """Opciones de los menús que se responden al instante, sin LLM. Devuelve el estado para el webhook."""
+    if opcion == "asesor":
+        await derivar_a_asesor(chat_id, sender_name)
+        return "derived_to_advisor"
+    b = borrador.leer(chat_id) or {}
+    if opcion in ("cotizar", "cotizar_otro"):
+        # Con una cotización ya emitida, "Cotizar envío" también empieza otra (la anterior queda para retomarla)
+        await enviar_formato_cotizar(chat_id, nuevo_pedido=opcion == "cotizar_otro" or borrador.cotizado(b))
+        return "quote_format_sent"
+    if opcion in OPCIONES_PASOS_COMPRA:
+        if b.get("edicion"):
+            borrador.fijar(chat_id, edicion=None)
+        await enviar_pasos_compra(chat_id)
+        return "purchase_steps_sent"
+    if opcion in ("agregar", "modificar"):
+        if not borrador.cotizado(b):  # p. ej. un menú antiguo tras un reinicio del servidor
+            borrador.reiniciar(chat_id)
+            texto = TEXTO_SIN_COTIZACION + TEXTO_FORMATO_COTIZAR
+        elif opcion == "agregar":
+            respaldo = {k: b.get(k) for k in ("lineas", "peso_total_kg", "ultima_cotizacion", "pendientes")}
+            borrador.fijar(chat_id, edicion={"modo": "agregar", "respaldo": respaldo}, paso_a_paso=None)
+            texto = TEXTO_FORMATO_COTIZAR
+        else:
+            borrador.fijar(chat_id, edicion={"modo": "elegir"})
+            texto = edicion.texto_elegir(b["lineas"])
+        registrar_mensaje_saliente(chat_id, "bot", texto, None)
+        await send_meta_whatsapp_message(chat_id, texto)
+        return "quote_format_sent" if opcion == "agregar" else "edit_options_sent"
+    return None
+
+
+def opcion_del_mensaje(chat_id: str, texto: str) -> Optional[str]:
+    """Opción que el cliente escribió (número o nombre) teniendo una cotización o el menú a la vista."""
+    por_boton = next((k for k, v in TEXTO_POR_OPCION.items() if v == texto and k in dict(BOTONES_POST_COTIZACION)), None)
+    if por_boton:
+        return por_boton
+    ultimo = ultimo_mensaje_del_bot(chat_id)
+    con_menu = texto_para_registro("", BOTONES_POST_COTIZACION).strip() in ultimo
+    if not con_menu and not borrador.cotizado(borrador.leer(chat_id)):
+        return None
+    return edicion.opcion_escrita(texto, [i for i, _ in BOTONES_POST_COTIZACION], acepta_numero=con_menu)
+
+
+def texto_para_derivar(chat_id: str) -> str:
+    """Con una cotización vigente se avisa que el asesor la recibe; si no, el mensaje general."""
+    b = borrador.leer(chat_id)
+    if borrador.cotizado(b) and borrador.vigente(b):
+        return TEXTO_DERIVACION_COTIZACION
+    return texto_derivacion(nombre_confirmado(chat_id))
+
+
 def ejecutar_herramienta(
     nombre_funcion: str,
     argumentos_json: str,
@@ -1291,6 +1900,28 @@ def ejecutar_herramienta(
         if not estado.get("menu"):
             estado["menu"] = BOTONES_POST_FAQ
         return {"regla_producto": True}, texto
+
+    # FORMATO, EDICIÓN Y COTIZACIONES ANTERIORES (Globex, 21/12)
+    if nombre_funcion == "enviar_formato_cotizacion":
+        return {"pide_formato": True}, TEXTO_FORMATO_COTIZAR
+    if nombre_funcion == "editar_pedido":
+        return editar_pedido(chat_id, args, texto_consolidado, textos_cliente, estado)
+    if nombre_funcion == "retomar_cotizacion":
+        return retomar_cotizacion(chat_id, args.get("numero"), texto_consolidado, estado)
+    if nombre_funcion in ("calcular_cotizacion", "registrar_datos_pedido") and estado.get("resultado_calculo") is None:
+        actual = borrador.leer(chat_id) or {}
+        agregando = (actual.get("edicion") or {}).get("modo") == "agregar"
+        if (agregando or (borrador.cotizado(actual) and borrador.vigente(actual)
+                          and _AGREGA_EXPLICITO.search(texto_consolidado.lower()))) and actual.get("lineas"):
+            return agregar_al_pedido(chat_id, args, texto_consolidado, textos_cliente, estado,
+                                     parcial=nombre_funcion == "registrar_datos_pedido")
+        # Los mismos productos con un dato distinto: es una corrección, con las reglas de la edición
+        if borrador.cotizado(actual) and borrador.vigente(actual):
+            cambios = edicion.cambios_desde_lista(actual["lineas"], args.get("productos"))
+            if cambios:
+                resultado, texto = editar_pedido(chat_id, {"cambios": cambios}, texto_consolidado, textos_cliente, estado)
+                if "error" not in resultado:
+                    return resultado, texto
 
     # BORRADOR DEL PEDIDO: datos parciales validados, aunque falte algo para cotizar
     if nombre_funcion == "registrar_datos_pedido":
@@ -1389,54 +2020,7 @@ def ejecutar_herramienta(
         brutos = args.get("productos") if isinstance(args.get("productos"), list) else [args]
         datos_pedido = borrador.construir(productos, brutos, peso_total, estado["pesos_referenciales"], textos_cliente)
         borrador.guardar(chat_id, datos_pedido, {"aceptada": True, "error": None, "total_usd": None})
-        # El producto puede venir de un mensaje anterior: se revisa de nuevo antes de cotizar (guía §3.7)
-        usado = borrador.texto_usado(chat_id)
-        for prod in productos:
-            alerta = verificar_mercancia_restringida(prod["producto"] or "")
-            if not alerta and usado and _sigue_siendo_usado(prod["producto"], usado, textos_cliente):
-                alerta = {"restringido": True, "tipo": "solo_nuevos", **SOLO_NUEVOS}
-            if alerta:
-                print(f"🚨 [Guardrail al cotizar] {alerta['entidad']} ({prod['producto']}) en [{chat_id}]")
-                borrador.registrar_intento(chat_id, {"aceptada": False, "error": f"mercancía: {alerta['entidad']}",
-                                                     "total_usd": None})
-                return {"bloqueado_guardrail": True}, aplicar_guardrail(chat_id, alerta)
-        # Máximo por DNI: cada producto con su propia cantidad (con su nombre si lo dio el LLM)
-        for prod in productos:
-            limite = limite_por_dni_excedido([prod["producto"]] if prod["producto"] else textos_cliente,
-                                             prod["cantidad"])
-            if limite:
-                return {"derivado": True}, derivar_por_limite(chat_id, limite)
-        if GlobexPricingEngine.requiere_asesor_pedido(productos):
-            print(f"💼 [Tope USD {GlobexPricingEngine.LIMITE_COTIZACION_AUTOMATICA:,.0f}] el pedido (+ TAX) supera el cálculo automático en [{chat_id}]")
-            actualizar_clasificacion_chat(
-                chat_id, servicio="Cotización Courier (alto valor)", estado="Listo para Asesor", paso=4
-            )
-            actualizar_estado_chat(chat_id, nuevo_estado="Listo para Asesor", bot_activo=0)
-            # El resumen aún no ve esta llamada en las métricas: los datos del pedido van en el detalle
-            registrar_derivacion(chat_id, "tope", "; ".join(describir_producto(prod) for prod in productos))
-            return {"derivado": True}, con_pedido_de_nombre(TEXTO_TOPE, chat_id)
-        resultado = GlobexPricingEngine.calcular_pedido(productos, peso_total)
-        estado["resultado_calculo"] = resultado
-        borrador.guardar(chat_id, datos_pedido, {"aceptada": True, "error": None,
-                                                 "total_usd": resultado["costo_total"],
-                                                 "lineas": datos_pedido["lineas"]})
-        actualizar_clasificacion_chat(chat_id, servicio="Cotización Courier", paso=3)
-        # Lo entendido queda solo en el registro interno (el cliente ve la proforma, sin "Entendí")
-        pesos = [prod["peso_kg"] for prod in productos if prod["peso_kg"] is not None] + \
-            ([peso_total] if peso_total is not None else [])
-        peso_de_catalogo = any(abs(x - r) < 1e-9 for x in pesos for r in estado["pesos_referenciales"])
-        respuesta = GlobexPricingEngine.formatear_mensaje_whatsapp(resultado)
-        if resultado.get("tax_free"):
-            respuesta = f"{TEXTO_TAX_FREE}\n\n{respuesta}"  # en el texto de respaldo, antes del desglose
-        estado["menu"] = BOTONES_POST_COTIZACION
-        estado["confirmacion"] = "; ".join(describir_producto(prod, estado["pesos_referenciales"])
-                                           for prod in productos) + (
-            f"; peso total {peso_total:g} kg" if peso_total is not None else "")
-        nombres = [prod["producto"] for prod in productos if prod["producto"]]
-        estado["producto"] = (nombres[0] if len(productos) == 1 else
-                              f"{len(productos)} productos: {', '.join(nombres)}"[:60]) if nombres else None
-        estado["peso_estimado"] = peso_de_catalogo
-        return {"cotizacion_emitida": True}, respuesta
+        return emitir_cotizacion(chat_id, productos, peso_total, datos_pedido, estado, textos_cliente)
 
     # FUERA DE ALCANCE (texto fijo + botones; el LLM no responde el tema ajeno)
     if nombre_funcion == "fuera_de_alcance":
@@ -1596,7 +2180,7 @@ def ejecutar_herramienta(
         )
         actualizar_estado_chat(chat_id, nuevo_estado="Listo para Asesor", bot_activo=0)
         registrar_derivacion(chat_id, "asesor")
-        texto = con_pedido_de_nombre(texto_derivacion(nombre_confirmado(chat_id)), chat_id)
+        texto = con_pedido_de_nombre(texto_para_derivar(chat_id), chat_id)
         if _RECLAMO.search(texto_consolidado.lower()):
             texto = sin_emojis(texto)  # regla aprobada: sin emojis si el cliente reclama (agente de caminos, 18/12)
         return {"derivado": True}, texto
@@ -1735,6 +2319,8 @@ llegada_buffer: Dict[str, float] = {}
 # Tipo de respuesta según lo que devolvió la herramienta que la armó
 _TIPO_POR_RESULTADO = {
     "cotizacion_emitida": "cotizacion",
+    "edicion": "edicion",
+    "pide_formato": "pide_dato",
     "derivado": "derivacion",
     "respondido": "faq",
     "menu_mostrado": "menu",
@@ -1829,6 +2415,13 @@ async def _procesar_turno(
         await send_meta_whatsapp_message(chat_id, bot_reply)
         return
 
+    # 🔢 Opción del menú de la cotización escrita por número o nombre: igual que tocarla
+    opcion = opcion_del_mensaje(chat_id, texto_consolidado)
+    if opcion:
+        medidor.tipo_respuesta = "derivacion" if opcion == "asesor" else "menu"
+        await atender_opcion(chat_id, sender_name, opcion)
+        return
+
     # 💬 3. CONVERSACIÓN Y LLAMADA A HERRAMIENTAS (TOOL CALLING)
     history = get_or_create_history(chat_id)
     history.append({"role": "user", "content": texto_consolidado})
@@ -1860,7 +2453,15 @@ async def _procesar_turno(
         respuestas_finales: List[str] = []
         tipos_finales: List[str] = []
 
-        for ronda in range(MAX_RONDAS_HERRAMIENTAS):
+        # Edición de la cotización con una respuesta inequívoca ("Eliminar 3", "Sí", "Cancelar"): sin LLM
+        directa = atender_edicion(chat_id, texto_consolidado, textos_cliente, estado)
+        if directa:
+            bot_reply = directa[1]
+            medidor.tipo_respuesta = next((t for c, t in _TIPO_POR_RESULTADO.items() if c in directa[0]), "edicion")
+            medidor.registrar_herramienta("edicion_directa", json.dumps({"mensaje": texto_consolidado[:80]},
+                                                                        ensure_ascii=False), directa[0])
+
+        for ronda in range(0 if directa else MAX_RONDAS_HERRAMIENTAS):
             inicio_llm = time.perf_counter()
             # Última ronda tras buscar en la base sin elegir: se obliga a responder con enviar_faq
             # (antes repetía buscar_faq y el cliente recibía el mensaje de error: VFAQ015, VFAQ048)
@@ -1971,6 +2572,8 @@ async def _procesar_turno(
                     textos_cliente,
                     estado,
                 )
+                rechazo = resultado_para_llm.get("error") if isinstance(resultado_para_llm, dict) else None
+                print(f"🔧 [Herramienta] {tool_call.function.name}" + (f" rechazada: {rechazo}" if rechazo else ""))
                 history.append(
                     {
                         "role": "tool",
@@ -2047,9 +2650,24 @@ async def _procesar_turno(
     # Flyer de Shalom con los datos de envío (una vez por chat), antes de la respuesta que pide los datos
     if estado.get("flyer_shalom"):
         await enviar_flyer_shalom(chat_id, estado["flyer_shalom"])
+    flyer = flyer_de_respuesta(bot_reply, texto_consolidado) if esta_bot_activo(chat_id) else None
+    if flyer:
+        await enviar_flyer(chat_id, flyer)
 
     # Botones solo si el bot sigue atendiendo (si derivó, el asesor toma el control)
     menu = estado["menu"] if esta_bot_activo(chat_id) else None
+
+    # Tras una consulta con una cotización en curso: sus opciones, o el recordatorio si estaba a mitad de un cambio
+    if menu is BOTONES_POST_FAQ:
+        en_curso = borrador.leer(chat_id)
+        if borrador.cotizado(en_curso) and borrador.vigente(en_curso):
+            if en_curso.get("edicion"):
+                menu, bot_reply = None, f"{bot_reply}\n\n{TEXTO_SEGUIR_EDITANDO}"
+            else:
+                menu = BOTONES_POST_COTIZACION
+                con_pregunta = f"{bot_reply}\n\n{TEXTO_MENU_COTIZACION}"
+                if len(cuerpo_menu(con_pregunta, menu)) <= LIMITE_CUERPO_INTERACTIVO:
+                    bot_reply = con_pregunta
 
     # 🖼️ Cotización sola: se envía la proforma como imagen (si falla, sigue en texto)
     if (
@@ -2076,16 +2694,16 @@ async def _procesar_turno(
             registrar_mensaje_saliente(chat_id, "bot", bot_reply, resultado_calculo)
             await send_meta_whatsapp_message(chat_id, bot_reply)
             await enviar_y_registrar_menu(chat_id, TEXTO_CIERRE_FAQ, menu)
-    elif len(bot_reply) <= LIMITE_CUERPO_INTERACTIVO:
+    elif len(cuerpo_menu(bot_reply, menu)) <= LIMITE_CUERPO_INTERACTIVO:
         registrar_mensaje_saliente(
             chat_id, "bot", texto_para_registro(bot_reply, menu), resultado_calculo
         )
-        await send_meta_interactive(chat_id, interactivo_botones(bot_reply, menu))
+        await send_meta_interactive(chat_id, interactivo_menu(bot_reply, menu))
     else:
         # Texto largo: va como mensaje normal y los botones en uno corto aparte
         registrar_mensaje_saliente(chat_id, "bot", bot_reply, resultado_calculo)
         await send_meta_whatsapp_message(chat_id, bot_reply)
-        await enviar_y_registrar_menu(chat_id, "¿Qué deseas hacer ahora?", menu)
+        await enviar_y_registrar_menu(chat_id, TEXTO_MENU_COTIZACION, menu)
 
 
 _tareas_fondo: set = set()
@@ -2129,6 +2747,9 @@ def registrar_derivacion(chat_id: str, motivo: str, detalle: str = ""):
     Nunca interrumpe la respuesta al cliente: cualquier error solo se registra.
     """
     try:
+        actual = borrador.leer(chat_id) or {}
+        if actual.get("edicion"):  # cambios que faltaba confirmar: el asesor recibe el pedido como iba
+            borrador.fijar(chat_id, lineas=actual["edicion"].get("propuesta") or actual.get("lineas", []), edicion=None)
         mensajes = [m["texto"] for m in obtener_mensajes_chat(chat_id) if m.get("emisor") == "cliente"]
         if mensajes:
             borrador.completar_con_mensaje(chat_id, mensajes[-1])
@@ -2153,7 +2774,7 @@ async def derivar_a_asesor(chat_id: str, sender_name: str):
     """Derivación directa (botón 'Hablar con asesor'): silencia el bot y avisa al cliente."""
     actualizar_estado_chat(chat_id, nuevo_estado="Listo para Asesor", bot_activo=0)
     registrar_derivacion(chat_id, "asesor")
-    respuesta = con_pedido_de_nombre(texto_derivacion(nombre_confirmado(chat_id)), chat_id)
+    respuesta = con_pedido_de_nombre(texto_para_derivar(chat_id), chat_id)
     registrar_mensaje_saliente(chat_id, "bot", respuesta, None)
     await send_meta_whatsapp_message(chat_id, respuesta)
 
@@ -2400,15 +3021,10 @@ async def meta_webhook(request: Request, background_tasks: BackgroundTasks):
             if opcion_elegida == "otras":
                 await enviar_lista_otras_consultas(chat_id)
                 return {"status": "list_sent"}
-            if opcion_elegida == "asesor":
-                await derivar_a_asesor(chat_id, sender_name)
-                return {"status": "derived_to_advisor"}
-            if opcion_elegida in ("cotizar", "cotizar_otro"):
-                await enviar_formato_cotizar(chat_id, nuevo_pedido=opcion_elegida == "cotizar_otro")
-                return {"status": "quote_format_sent"}
-            if opcion_elegida in OPCIONES_PASOS_COMPRA:
-                await enviar_pasos_compra(chat_id)
-                return {"status": "purchase_steps_sent"}
+            if opcion_elegida:
+                resultado_opcion = await atender_opcion(chat_id, sender_name, opcion_elegida)
+                if resultado_opcion:
+                    return {"status": resultado_opcion}
 
             # Acumular en buffer: se agrupan los mensajes seguidos (5 s, con tope de 12 s desde el primero)
             if chat_id not in message_buffer:
@@ -2424,6 +3040,8 @@ async def meta_webhook(request: Request, background_tasks: BackgroundTasks):
                 tarea.cancel()
             buffer_tasks[chat_id] = asyncio.create_task(
                 debounce_mensajes(chat_id, sender_name,
+                                  # Un "Sí, retirar" es una respuesta completa: no espera más mensajes
+                                  0 if opcion_elegida in ("edit_si", "edit_no") else
                                   espera_agrupacion(llegada_buffer.get(chat_id), time.monotonic()))
             )
 
@@ -2717,8 +3335,12 @@ def _respuesta_legible(contenido: Dict) -> Optional[Dict]:
 def _texto_de_opcion(mensaje: str) -> str:
     """Si el mensaje es el título de un botón o fila, entra como en WhatsApp (TEXTO_POR_OPCION)."""
     titulos = dict(BOTONES_MENU + BOTONES_POST_COTIZACION + BOTONES_RECUPERACION
-                   + BOTONES_POST_FAQ + BOTONES_POST_PASOS_COMPRA + FILAS_OTRAS_CONSULTAS)
-    for id_opcion, titulo in titulos.items():
+                   + BOTONES_POST_FAQ + BOTONES_EDICION + FILAS_OTRAS_CONSULTAS)
+    # Varios botones comparten id (edit_si, edit_no) y los títulos anteriores se siguen aceptando
+    pares = list(titulos.items()) + BOTONES_EDICION + [("cotizar_otro", "Cotizar otro"),
+                                                       ("continuar_compra", "Continuar la compra"),
+                                                       ("asesor", "Hablar con asesor")]
+    for id_opcion, titulo in pares:
         if titulo.lower() == mensaje.lower() and id_opcion in TEXTO_POR_OPCION:
             return TEXTO_POR_OPCION[id_opcion]
     return mensaje
@@ -2760,8 +3382,8 @@ async def api_chat(payload: ChatPruebaPayload, x_groq_key: str = Header(None, al
     token = _cliente_externo.set(crear_cliente(x_groq_key.strip(), []))  # sin keys de respaldo nuestras
     _capturas[chat_id] = []
     try:
-        if texto == TEXTO_POR_OPCION["continuar_compra"]:  # como en WhatsApp: sin LLM
-            await enviar_pasos_compra(chat_id)
+        if texto == TEXTO_POR_OPCION["cotizar"] and texto != mensaje:  # botón "Cotizar envío": sin LLM
+            await atender_opcion(chat_id, "Prueba API", "cotizar")
         else:
             await procesar_mensaje_consolidado(chat_id, "Prueba API", texto)
     finally:

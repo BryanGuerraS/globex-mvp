@@ -23,7 +23,9 @@ def _textos(payloads):
 
 
 def _ids_botones(payload):
-    return [b["reply"]["id"] for b in payload["interactive"]["action"]["buttons"]]
+    accion = payload["interactive"]["action"]  # botones (hasta 3) o lista
+    return [b["reply"]["id"] for b in accion.get("buttons", [])] or \
+        [f["id"] for s in accion.get("sections", []) for f in s["rows"]]
 
 
 @pytest.fixture
@@ -77,9 +79,13 @@ def test_derivacion_con_y_sin_nombre():
 
 
 def test_limites_de_meta():
-    for botones in (main.BOTONES_MENU, main.BOTONES_POST_COTIZACION, main.BOTONES_RECUPERACION):
+    for botones in (main.BOTONES_MENU, main.BOTONES_RECUPERACION, main.BOTONES_CONFIRMAR_ELIMINAR,
+                    main.BOTONES_CONFIRMAR_TOTALES, main.BOTONES_CONFIRMAR_RETOMAR):
         assert 1 <= len(botones) <= 3
         assert all(len(t) <= 20 for _, t in botones)
+    # Cinco opciones tras cotizar: van como lista (filas de hasta 24 caracteres)
+    assert len(main.BOTONES_POST_COTIZACION) == 5 and all(len(t) <= 24 for _, t in main.BOTONES_POST_COTIZACION)
+    assert main.interactivo_menu("x", main.BOTONES_POST_COTIZACION)["type"] == "list"
     assert len(main.FILAS_OTRAS_CONSULTAS) <= 10
     assert all(len(t) <= 24 for _, t in main.FILAS_OTRAS_CONSULTAS)
 
@@ -129,13 +135,13 @@ def test_cotizacion_confirma_datos_y_ofrece_botones(turno):
     assert imagen["image"]["caption"] == main.LEYENDA_PROFORMA
     (msg,) = _interactivos(enviados)
     assert msg["interactive"]["body"]["text"].startswith("Total estimado: *USD 893.92*")
-    assert _ids_botones(msg) == ["cotizar_otro", "continuar_compra", "asesor"]
+    assert _ids_botones(msg) == ["agregar", "modificar", "cotizar_otro", "continuar_compra", "asesor"]
     # No se manda el desglose en texto (va en la imagen)
     assert _textos(enviados) == []
     # En la BD queda el desglose (dashboard, historial del LLM) y el chat con su cotización
     textos = [m["texto"] for m in main.obtener_mensajes_chat("ux_cot") if m["emisor"] == "bot"]
     assert "[Proforma enviada como imagen" in textos[-2] and "· laptop Lenovo" in textos[-2] and "COTIZACIÓN ESTIMADA" in textos[-2]
-    assert "[Opciones: Cotizar otro | Continuar la compra | Hablar con asesor]" in textos[-1]
+    assert "[Opciones: Agregar más productos | Modificar o eliminar | Nueva cotización | Continuar con la compra | Hablar con un asesor]" in textos[-1]
     assert main.obtener_chat("ux_cot")["cotizacion_total"] == pytest.approx(893.92)
 
 
@@ -233,7 +239,7 @@ def test_boton_cotizar_envia_el_formato_al_instante(webhook):
     assert mensajes[-2]["texto"] == "Quiero cotizar un envío"
     assert mensajes[-1]["texto"] == main.TEXTO_FORMATO_COTIZAR
     assert encolados == [] and main.TEXTO_FORMATO_COTIZAR in _textos(enviados)
-    assert "Por ejemplo" not in main.TEXTO_FORMATO_COTIZAR  # sin ejemplo ya escrito
+    assert "Ejemplo:" in main.TEXTO_FORMATO_COTIZAR and "%" not in main.TEXTO_FORMATO_COTIZAR
 
 
 def test_texto_marca_leido_y_escribiendo(webhook):

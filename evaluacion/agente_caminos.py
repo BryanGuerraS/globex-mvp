@@ -84,7 +84,7 @@ _PIDE_PESO = re.compile(r"cu[aá]nto pesa|\bpeso (?:aproximado|en kg)|\bel peso\
 _PIDE_PRECIO = re.compile(r"cu[aá]nto (?:cuesta|cost[oó]|vale)|\bel precio\b.*\?|precio en usd.*\?")
 _DA_PESO = re.compile(r"\d\s*(?:kg|kilo|kilos|kilogramos|lb|libras)\b|\bkilo y medio\b|\bmedio kilo\b")
 # El cliente sabe qué hacer si el mensaje le pide un dato o lo invita a seguir ("indícame…", "con gusto lo cotizo")
-_INVITA = re.compile(r"\b(?:indicame|indica|envia(?:me)?|compart(?:e|eme)|dime|cuentame|escribe(?:me)?|"
+_INVITA = re.compile(r"\b(?:indicame|indiques|indica|enviarme|escribirme|envia(?:me)?|compart(?:e|eme)|dime|cuentame|escribe(?:me)?|"
                      r"con gusto (?:lo cotizo|te ayudo)|te ayudo|avisame|avisanos|si necesitas|cuando tengas|"
                      r"estoy (?:aqui|para ayudarte))\b")
 _NO_SABE = re.compile(r"\bno (?:lo )?(?:se|sabria|tengo idea|conozco)\b|\bni idea\b")
@@ -117,7 +117,8 @@ def revisar_fluidez(conversacion: Dict, textos_fijos: Dict[str, str]) -> List[Di
 
         if t.get("boton_disponible") is False:
             falla("boton_disponible", f"{etiqueta}: el botón no estaba entre las opciones que se mostraron")
-        if accion.get("boton") in ("Cotizar envío", "Cotizar otro"):
+        if accion.get("boton") in ("Cotizar envío", "Cotizar otro", "Nueva cotización", "Agregar más productos",
+                                   "Modificar o eliminar"):
             datos_dados = {"peso": False, "precio": False}  # empieza un pedido nuevo: el formato los pide
 
         if t.get("bot_activo_antes", True):
@@ -154,14 +155,16 @@ def revisar_fluidez(conversacion: Dict, textos_fijos: Dict[str, str]) -> List[Di
             if r["tipo"] != "proforma" and textos_fijos["contar_emojis"](r["texto"]) > MAX_EMOJIS:
                 falla("emojis", f"{etiqueta}: más de {MAX_EMOJIS} emojis")
             normal = _sin_tildes(r["texto"])
-            if r["texto"] != textos_fijos["TEXTO_FORMATO_COTIZAR"] and r["tipo"] != "proforma":
+            if r["tipo"] != "proforma" and r["texto"] not in (textos_fijos["TEXTO_FORMATO_COTIZAR"],
+                                                              textos_fijos.get("TEXTO_PESO_DESCONOCIDO")):
                 if datos_dados["peso"] and _PIDE_PESO.search(normal):
                     falla("no_repregunta", f"{etiqueta}: pide el peso, que el cliente ya dio")
                 if datos_dados["precio"] and _PIDE_PRECIO.search(normal):
                     falla("no_repregunta", f"{etiqueta}: pide el precio, que el cliente ya dio")
             if r["tipo"] == "proforma":
                 datos_dados = {"peso": False, "precio": False}
-            if (pidio_peso_antes and _NO_SABE.search(_sin_tildes(accion.get("texto", "")))
+            # Explicar cómo conseguir el peso (documento de Miguel) no es volver a preguntarlo
+            if (r["texto"] != textos_fijos.get("TEXTO_PESO_DESCONOCIDO") and pidio_peso_antes and _NO_SABE.search(_sin_tildes(accion.get("texto", "")))
                     and _PIDE_PESO.search(normal)):
                 falla("no_repregunta", f"{etiqueta}: el cliente dijo que no sabe el peso y se lo vuelve a pedir")
 
@@ -263,6 +266,7 @@ class Agente:
         m = self.main
         return {"RESPUESTA_ERROR": m.RESPUESTA_ERROR, "TEXTO_RECUPERACION": m.TEXTO_RECUPERACION,
                 "TEXTO_CONTINUIDAD": m.TEXTO_CONTINUIDAD, "TEXTO_FORMATO_COTIZAR": m.TEXTO_FORMATO_COTIZAR,
+                "TEXTO_PESO_DESCONOCIDO": m.TEXTO_PESO_DESCONOCIDO,
                 "TEXTO_FUERA_DE_ALCANCE": m.TEXTO_FUERA_DE_ALCANCE,
                 "contar_emojis": m.contar_emojis}
 
@@ -307,7 +311,7 @@ class Agente:
             elegido = next((o for o in opciones if _sin_tildes(o[1]) == _sin_tildes(accion["boton"])), None)
             disponible = elegido is not None
             id_, titulo = elegido or (next((i for i, t in main.BOTONES_MENU + main.BOTONES_POST_COTIZACION
-                                            + main.BOTONES_RECUPERACION + main.BOTONES_POST_PASOS_COMPRA
+                                            + main.BOTONES_RECUPERACION + main.BOTONES_EDICION
                                             if _sin_tildes(t) == _sin_tildes(accion["boton"])), "desconocido"),
                                       accion["boton"])
             mensaje = {"type": "interactive", "interactive": {"type": "button_reply",

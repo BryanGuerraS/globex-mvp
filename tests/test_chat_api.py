@@ -58,7 +58,8 @@ def test_cotiza_con_la_key_del_amigo_y_nada_sale_a_meta(llm_del_amigo, bloquear_
     assert keys == [("gsk_del_amigo", [])]  # su key, sin nuestras keys de respaldo
     assert datos["tipo_respuesta"] == "cotizacion" and datos["bot_activo"]
     assert datos["respuestas"][0]["tipo"] == "cotizacion" and "USD 893.92" in datos["respuestas"][0]["texto"]
-    assert datos["respuestas"][1]["opciones"] == ["Cotizar otro", "Continuar la compra", "Hablar con asesor"]
+    assert datos["respuestas"][1]["opciones"] == [
+        "Agregar más productos", "Modificar o eliminar", "Nueva cotización", "Continuar con la compra", "Hablar con un asesor"]
     assert bloquear_meta == []  # ni mensajes ni imágenes a Meta
     assert main._cliente_externo.get() is None  # el cliente del amigo no queda para otros turnos
 

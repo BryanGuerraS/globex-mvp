@@ -26,11 +26,12 @@ def test_menu_inicial_solo_con_cotizar_envio():
     assert all(i != "rastrear" for i, _ in main.BOTONES_RECUPERACION)
 
 
-def test_formato_para_cotizar_pide_los_datos_sin_ejemplo():
+def test_formato_para_cotizar_pide_los_datos_con_dos_ejemplos():
     f = main.TEXTO_FORMATO_COTIZAR
     for dato in ("Producto", "Tienda", "Cantidad", "Precio en USD", "Peso en kg", "TAX de la tienda"):
         assert dato in f
-    assert "por unidad o el total" in f and "Por ejemplo" not in f and "USD 650" not in f
+    assert "por unidad o el total" in f and "1. Camiseta Nike" in f and "2. Audífonos Sony" in f
+    assert "TAX total USD 20" in f and "%" not in f  # el TAX va como importe, no como porcentaje
 
 
 # ---------- 12: "Cotizar otro" empieza un pedido nuevo al instante ----------
@@ -269,7 +270,9 @@ def test_continuar_la_compra_da_pasos_y_direccion_sin_llm(webhook):
         assert "4 pasos" in nuevos[0]["text"]["body"]
         assert "7270 NW 35th Terrace" in nuevos[1]["interactive"]["body"]["text"]
         ids = [b["reply"]["id"] for b in nuevos[1]["interactive"]["action"]["buttons"]]
-        assert ids == ["cotizar_otro", "asesor"]
+        assert ids == ["cotizar", "asesor"]  # sin cotización previa no hay nada que agregar ni modificar
+        assert [p["image"]["caption"] for p in enviados[antes:] if p.get("type") == "image"] == \
+            [main.FLYERS["direccion_miami"][1]]
         assert all(main.contar_emojis(t) <= main.MAX_EMOJIS_POR_MENSAJE for t in
                    (nuevos[0]["text"]["body"], nuevos[1]["interactive"]["body"]["text"]))
     assert not encolados  # no pasó por el LLM

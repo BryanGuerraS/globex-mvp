@@ -437,6 +437,30 @@ def pide_dato_indispensable(texto: Optional[str]) -> bool:
 MAX_PRODUCTOS = 10
 
 
+_KG_POR_UNIDAD = re.compile(
+    r"(\d+(?:[.,]\d+)?)\s*(kg|kilos?|kilogramos?|g|gr|gramos?|lbs?|libras?)\s*(?:\(?\s*)(?:por\s+(?:cada\s+)?"
+    r"(?:unidad|uno|una|pieza|par)|cada\s+(?:un[oa]?|par|unidad)|c/u)\b"
+    r"|\bcada\s+(?:un[oa]|unidad|par)\s+pesa\s+(\d+(?:[.,]\d+)?)\s*(kg|kilos?|kilogramos?|g|gr|gramos?|lbs?|libras?)\b")
+
+
+def dicho(valor: Optional[float], textos: Iterable[str], peso: bool = False) -> bool:
+    """El número está en los mensajes del cliente (los pesos, también en gramos, libras u onzas)."""
+    if valor is None:
+        return False
+    return any(_cerca(valor, n * f) for n in numeros_en_texto(textos) for f in (_FACTORES_A_KG if peso else (1.0,)))
+
+
+def peso_dicho_por_unidad(peso_kg: float, textos: Iterable[str]) -> bool:
+    """El cliente dijo ese peso como "por unidad" o "cada uno" ("0,4 kg por unidad")."""
+    texto = _sin_tildes(" ".join(textos).lower())
+    for a, ua, b, ub in _KG_POR_UNIDAD.findall(texto):
+        unidad = ua or ub
+        factor = 1.0 if unidad.startswith("k") else 0.45359237 if unidad.startswith("l") else 0.001
+        if _cerca(peso_kg, float((a or b).replace(",", ".")) * factor):
+            return True
+    return False
+
+
 def validar_productos(
     args: dict, textos_cliente: Iterable[str], pesos_referenciales: Iterable[float] = ()
 ) -> Union[Tuple[list, Optional[float]], str]:
@@ -468,6 +492,9 @@ def validar_productos(
         legado = {"valor_producto_usd": b.get("precio_unitario_usd", b.get("valor_producto_usd")),
                   "cantidad": b.get("cantidad"), "tax_tienda_usd": b.get("tax_tienda_usd"),
                   "sin_tax": b.get("sin_tax")}
+        # "Amazon, sin TAX": en una tienda tax free el sistema ya pone 0; no hace falta que lo justifique
+        if b.get("sin_tax") is True and es_tienda_tax_free(b.get("tienda"), textos):
+            legado["sin_tax"] = None
         cantidad = validar_cantidad(legado, textos)
         if isinstance(cantidad, str):
             return f"{etiqueta}: {cantidad}"
@@ -488,6 +515,9 @@ def validar_productos(
         if isinstance(validacion, str):
             return f"{etiqueta}: {validacion}"
         valor, peso = validacion
+        # "2 unidades, 0,4 kg por unidad": si el LLM pasó el peso de una, va el de todas
+        if peso_item is not None and cantidad > 1 and peso_dicho_por_unidad(peso, textos):
+            peso = round(peso * cantidad, 4)
         tax = _tax_final(tax, dicho, valor, cantidad, textos, un_producto=len(brutos) == 1)
         tax_free = es_tienda_tax_free(b.get("tienda"), textos) and not (dicho and dicho > 0)
         if tax_free:
@@ -626,6 +656,8 @@ def validar_datos_parciales(
         etiqueta = f"Producto {i}" + (f" ({b.get('producto')})" if b.get("producto") else "")
         legado = {"valor_producto_usd": b.get("precio_unitario_usd"), "cantidad": b.get("cantidad"),
                   "tax_tienda_usd": b.get("tax_tienda_usd"), "sin_tax": b.get("sin_tax")}
+        if b.get("sin_tax") is True and es_tienda_tax_free(b.get("tienda"), textos):
+            legado["sin_tax"] = None
         cantidad = validar_cantidad(legado, textos)
         if isinstance(cantidad, str):
             return f"{etiqueta}: {cantidad}"
@@ -647,6 +679,8 @@ def validar_datos_parciales(
                               for v in {1, cantidad})
             if not (del_cliente or any(_cerca(peso, p) for p in pesos_ref)):
                 return f"{etiqueta}: el peso {peso} kg no aparece en los mensajes del cliente ni en el catálogo."
+            if cantidad > 1 and peso_dicho_por_unidad(peso, textos):
+                peso = round(peso * cantidad, 4)
         tax = validar_tax_tienda(legado, textos) if precio is not None else None
         if isinstance(tax, str):
             return f"{etiqueta}: {tax}"
@@ -684,3 +718,48 @@ def nombre_en_frase(texto: str) -> Optional[str]:
 
 _NO_NOMBRE_SOY = {"peruano", "peruana", "cliente", "nuevo", "nueva", "estudiante", "empresa", "emprendedor",
                   "emprendedora", "asesor", "asesora", "importador", "importadora", "comerciante", "de", "del"}
+
+
+def validar_cambio_pedido(cambio: dict, textos: Iterable[str]) -> Union[dict, str]:
+    """Un cambio de 'editar_pedido' con cada dato anclado al mensaje del cliente, o el motivo del rechazo."""
+    textos = list(textos)
+    salida: dict = {}
+    if cambio.get("cantidad") is not None:
+        cantidad = validar_cantidad({"cantidad": cambio["cantidad"]}, textos)
+        if isinstance(cantidad, str):
+            return cantidad
+        salida["cantidad"] = cantidad
+    if cambio.get("sumar_unidades"):
+        delta = _a_numero(cambio["sumar_unidades"])
+        if delta is None or delta != int(delta):
+            return "sumar_unidades debe ser un número entero (negativo para quitar)."
+        if abs(delta) > 1 and not dicho(abs(delta), textos):
+            return f"Las {abs(int(delta))} unidades no aparecen en el mensaje del cliente."
+        salida["sumar_unidades"] = int(delta)
+    for campo, clave, peso in (("precio_usd", "precio", False), ("peso_kg", "peso", True)):
+        if cambio.get(campo) is None:
+            continue
+        valor = _a_numero(cambio[campo])
+        if valor is None or valor <= 0:
+            return f"{campo} debe ser un número mayor a cero."
+        if not dicho(valor, textos, peso=peso):
+            return f"{campo}={valor:g} no aparece en el mensaje del cliente: pasa el número tal como lo dijo, sin multiplicarlo."
+        salida[clave] = valor
+        base = str(cambio.get(f"{clave}_es") or "").lower()
+        if base in ("unidad", "total"):
+            salida[f"{clave}_es"] = base
+    if salida.get("peso") and peso_dicho_por_unidad(salida["peso"], textos):
+        salida["peso_es"] = "unidad"
+    if cambio.get("tax_usd") is not None:
+        tax = _a_numero(cambio["tax_usd"])
+        if tax is None or tax < 0:
+            return "tax_usd debe ser un importe en USD mayor o igual a cero."
+        if not dicho(tax, textos) and not (tax == 0 and _MENCIONA_TAX.search(_sin_tildes(" ".join(textos).lower()))):
+            return f"El TAX {tax:g} USD no aparece en el mensaje del cliente."
+        salida["tax"] = tax
+    if cambio.get("tienda"):
+        salida["tienda"] = str(cambio["tienda"]).strip()[:30]
+        salida["tax_free"] = es_tienda_tax_free(salida["tienda"], textos)
+    if cambio.get("producto"):
+        salida["producto"] = str(cambio["producto"]).strip()[:40]
+    return salida or "No hay ningún cambio: pasa al menos un dato nuevo."
