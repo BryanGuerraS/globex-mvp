@@ -57,6 +57,56 @@ turnan o uno espera el merge del otro.
   validaciones, evaluación); Antigravity para tareas acotadas y verificables (una prueba nueva, un refactor
   localizado, documentación), y para pedir una segunda revisión del PR con otro modelo.
 
+## Claude Code dirige a Antigravity
+
+Bryan escribe solo en Claude Code; las tareas acotadas se las pasa Claude a Antigravity por su CLI (`agy`, que
+usa la misma sesión de Google AI Pro), sin copiar y pegar entre chats:
+
+```powershell
+.venv\Scripts\python.exe scripts\delegar_antigravity.py --tema prueba-x --tarea "Agrega una prueba que..."
+.venv\Scripts\python.exe scripts\delegar_antigravity.py --tema prueba-x --continuar "Corrige..."
+```
+
+- Crea un worktree `..\globex-agy-<tema>` con la rama `bryan/<tema>` desde `origin/main` y enlaza el `.venv`;
+  Antigravity nunca edita la carpeta en la que trabaja Claude Code.
+- Corre `agy -p` sin interfaz, en modo `auto` (con sandbox). Antigravity corre las pruebas y hace commit en su
+  rama, sin push; en las revisiones (`--tipo revision`) solo lee y responde.
+- **Elección del modelo** (`scripts/orquestador_modelos.py`, `--modelo auto` por defecto): según el tipo de tarea
+  y la cuota que informa `agy usage --json` (dos grupos, Gemini y Claude, cada uno con límite de 5 h y semanal;
+  la cuota se gasta en proporción al costo de los tokens).
+
+  | Tipo | Primer modelo | Después |
+  | :-- | :-- | :-- |
+  | mecánica (documentar, renombrar, pruebas simples) | Gemini Helium Medium | Hydrogen, Helium Low, Sonnet |
+  | código (cambio acotado; por defecto) | Gemini Helium High | Neon Medium, Sonnet High |
+  | difícil (depurar, concurrencia, arquitectura, refactor) | Gemini Neon High | Opus 5.5 High, Carbon High |
+  | revisión (segunda opinión) | Claude Opus 5.5 High (otra familia que el autor) | Neon High, Sonnet |
+  | grande (varios pasos) | Orchestrator (Neon) | Neon High, Opus |
+
+  Un grupo con menos del 10 % en 5 h (o 5 % semanal) no se usa; con presión (menos del 35 % en 5 h o gastando
+  la semana más rápido que el tiempo que pasa) se evitan los modelos caros y lo difícil pasa al otro grupo. Si
+  un intento falla, escala una vez al siguiente candidato en la misma conversación. Referencias:
+  [antigravity-for-claude-code](https://github.com/yuting0624/antigravity-for-claude-code) (niveles de modelo
+  y la decisión en Claude), llm-router de ypollak2 (bajar de nivel con presión de cuota) y RouteLLM de LMSYS
+  (modelo fuerte solo cuando la tarea lo justifica).
+- Guarda cada respuesta en `.agy_tareas/` (ignorada por git) y muestra el resumen y los archivos cambiados.
+- **Control automático** (`scripts/revision_automatica.py`): corre las pruebas por su cuenta (no se le cree al
+  reporte del agente) y decide cuánta revisión necesita el cambio según su riesgo, para no gastar tokens de
+  Claude en lo mecánico:
+
+  | Nivel | Cuándo | Qué hace Claude |
+  | :-- | :-- | :-- |
+  | rechazar | Tocó archivos privados o reservados, o las pruebas fallan | No se integra |
+  | completa | Precios, control de mercancía, validaciones, conversación, textos o botones que ve el cliente | Lee todo el diff y prueba el comportamiento (p. ej. compara antes y después sobre los textos de desarrollo) |
+  | diff | Código normal grande (> 150 líneas), el área del panel, cambios sin commit o sin poder correr las pruebas | Lee el diff |
+  | automatica | Cambio chico fuera de las áreas sensibles, con las pruebas pasando | Lee solo el resumen e integra |
+
+  Los cambios en textos al cliente o en constantes de precio quedan marcados como pendientes de aprobación.
+- El CLI tiene sus propios permisos en `~/.gemini/antigravity-cli/settings.json`, con las mismas reglas de
+  Deny que la app (push a `main`, `--force`, `reset --hard`, `.env`, `globex.db`, bancos y reservados).
+- Instalación del CLI: script oficial `https://antigravity.google/cli/install.ps1` (instala en
+  `%LOCALAPPDATA%\agy\bin` y verifica el SHA-512); `agy login --status` confirma la sesión.
+
 ## El compañero del panel con ChatGPT
 
 - **Codex (ChatGPT con acceso al repositorio):** lee `AGENTS.md` solo. Conectarlo al repositorio de GitHub,

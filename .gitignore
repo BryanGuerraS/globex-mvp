@@ -66,3 +66,6 @@ Globex_Entrega_Actualizada/
 
 # Configuración local del panel de vista previa (rutas de esta máquina)
 .claude/launch.json
+
+# Registro de tareas delegadas a Antigravity (scripts/delegar_antigravity.py)
+.agy_tareas/
