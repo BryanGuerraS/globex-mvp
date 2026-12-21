@@ -450,6 +450,53 @@ def dicho(valor: Optional[float], textos: Iterable[str], peso: bool = False) -> 
     return any(_cerca(valor, n * f) for n in numeros_en_texto(textos) for f in (_FACTORES_A_KG if peso else (1.0,)))
 
 
+_PESO_CON_UNIDAD = re.compile(r"(\d+(?:[.,]\d+)?)\s*(kg|kilos?|kilogramos?|gr?|gramos?|lbs?|libras?|oz|onzas?)\b")
+
+
+def _factor_a_kg(unidad: str) -> float:
+    return {"k": 1.0, "l": 0.45359237, "o": 0.028349523}.get(unidad[0], 0.001)
+
+
+def corregir_unidad_de_peso(valor: float, texto: str) -> float:
+    """"800 gramos" son 0.8 kg aunque se haya leído solo el 800; "3 libras", 1.36 kg."""
+    for n, unidad in _PESO_CON_UNIDAD.findall(_sin_tildes((texto or "").lower())):
+        if _cerca(valor, float(n.replace(",", "."))):
+            return round(valor * _factor_a_kg(unidad), 4)
+    return valor
+
+
+_POR_UNIDAD = re.compile(r"\bc/u\b|\bcada\b|\bpor\s+(?:unidad|pieza|par|uno|una)\b|\bunitari[oa]\b")
+
+
+def total_en_respuesta(texto: str, campo: str, cantidad: int = 1) -> Optional[float]:
+    """Total (USD o kg) que da una respuesta corta: "45", "800 gramos", "20 c/u", "un kilo y medio".
+
+    None si no hay un único valor claro: pregunta, "no sé", o un número que es la cantidad de unidades.
+    """
+    t = _sin_tildes((texto or "").lower())
+    if "?" in t or "¿" in t or len(t.split()) > 9 or re.search(r"\bno\s+(?:lo\s+)?se\b|\bnose\b|\bni idea\b", t):
+        return None
+    # "mejor cambia el precio a 25" no responde cuánto es el TAX
+    otros = {"tax": r"\bprecio|\bpes[oa]|\bkg\b|\btienda|\bunidades|\bcantidad", "precio": r"\btax\b|\bpes[oa]|\bkg\b|\btienda",
+             "peso": r"\btax\b|\bprecio|\bdolar|\busd\b|\btienda"}
+    if re.search(otros[campo.split("_")[0]], t):
+        return None
+    numeros = sorted(set(numeros_en_texto([texto])))
+    if len(numeros) == 3 and _cerca(numeros[2], numeros[0] + numeros[1]):
+        numeros = numeros[2:]  # "kilo y medio": 0.5, 1 y 1.5
+    if len(numeros) != 1:
+        return None
+    valor = numeros[0]
+    con_moneda = re.search(r"usd|\$|dolar|kg|kilo|gramo|\bgr?\b|libra|\blb|onza|\boz", t)
+    if cantidad > 1 and valor == cantidad and not con_moneda and len(t.split()) > 2:
+        return None  # "para las 5 camisetas": son las unidades, no el importe
+    if campo in ("peso", "peso_total"):
+        valor = corregir_unidad_de_peso(valor, t)
+    if cantidad > 1 and _POR_UNIDAD.search(t):
+        valor = round(valor * cantidad, 4)
+    return valor
+
+
 def peso_dicho_por_unidad(peso_kg: float, textos: Iterable[str]) -> bool:
     """El cliente dijo ese peso como "por unidad" o "cada uno" ("0,4 kg por unidad")."""
     texto = _sin_tildes(" ".join(textos).lower())
@@ -459,6 +506,25 @@ def peso_dicho_por_unidad(peso_kg: float, textos: Iterable[str]) -> bool:
         if _cerca(peso_kg, float((a or b).replace(",", ".")) * factor):
             return True
     return False
+
+
+_UNIDADES_PRODUCTO = {"un": 1, "una": 1, "dos": 2, "tres": 3, "cuatro": 4, "cinco": 5, "seis": 6, "siete": 7,
+                      "ocho": 8, "nueve": 9, "diez": 10, "docena": 12}
+
+
+def unidades_dichas(producto: Optional[str], textos: Iterable[str]) -> int:
+    """Unidades del producto que nombró el cliente ("3 polos de Zara, USD 60 en total" -> 3); 1 si no queda claro."""
+    tokens = [t.rstrip("s") for t in re.findall(r"[a-zñ]{3,}", _sin_tildes((producto or "").lower()))]
+    if not tokens:
+        return 1
+    texto = _sin_tildes("\n".join(textos).lower())  # el número y el producto, en la misma línea
+    halladas = set()
+    for m in re.finditer(r"(?<![\d.,])(\d{1,2}|" + "|".join(_UNIDADES_PRODUCTO) + r") +(?:pares? +de +)?([a-zñ]{3,})", texto):
+        if m.group(2).rstrip("s") != tokens[0] or re.search(r"(?:(?:juego|set|pack|kit|caja|paquete|combo)\s+(?:de\s+)?|(?:usd|\$|s/|tax|total)\s*)$",
+                                                            texto[:m.start()]):
+            continue
+        halladas.add(int(m.group(1)) if m.group(1).isdigit() else _UNIDADES_PRODUCTO[m.group(1)])
+    return halladas.pop() if len(halladas) == 1 and 1 <= max(halladas) <= CANTIDAD_MAXIMA else 1
 
 
 def validar_productos(
@@ -522,6 +588,12 @@ def validar_productos(
         tax_free = es_tienda_tax_free(b.get("tienda"), textos) and not (dicho and dicho > 0)
         if tax_free:
             tax = 0.0
+        # "3 polos, USD 60 en total": el LLM deja la cantidad vacía porque el precio es el total. Se guardan las tres
+        # unidades (mismo total) para que al pasar a cuatro no se multiplique el lote entero
+        if b.get("cantidad") is None and cantidad == 1:
+            dichas = unidades_dichas(b.get("producto"), textos)
+            if dichas > 1:
+                cantidad, valor = dichas, round(valor / dichas, 6)
         salida.append({"producto": (str(b.get("producto") or "").strip()[:40] or None),
                        "tienda": (str(b.get("tienda") or "").strip()[:30] or None),
                        "precio_unitario": valor, "cantidad": cantidad,
@@ -625,6 +697,26 @@ def precio_derivado(precio: Optional[float], tax: Optional[float], cantidad: int
     if precio is None or any(_cerca(precio, n) for n in numeros_en_texto(textos)):
         return False
     return any(_cerca(precio, d) for d in _bases_desde_total(tax, cantidad, textos))
+
+
+_PRECIO_EN_TEXTO = re.compile(r"(?:usd|us\$|\$)\s*(\d+(?:[.,]\d+)*)|(\d+(?:[.,]\d+)*)\s*(?:usd|dolares|dolar)\b")
+
+
+def datos_que_si_dijo(producto: dict, texto: str) -> List[str]:
+    """Precio o peso que el LLM dejó vacío aunque el mensaje, de un solo producto, los trae sin ambigüedad."""
+    t = _sin_tildes((texto or "").lower())
+    faltan = []
+    sin_tax = re.sub(r"\btax\b[^,;\n]*", "", t)
+    precios = {a or b for a, b in _PRECIO_EN_TEXTO.findall(sin_tax)}
+    if producto.get("precio_unitario_usd") is None and len(precios) == 1:
+        por_unidad = " por unidad" if _POR_UNIDAD.search(t) else ""
+        faltan.append(f"precio USD {precios.pop()}{por_unidad}")
+    pesos = {(n, u) for n, u in _PESO_CON_UNIDAD.findall(t)}
+    if producto.get("peso_kg") is None and len(pesos) == 1:
+        n, unidad = pesos.pop()
+        kg = float(n.replace(",", ".")) * _factor_a_kg(unidad)
+        faltan.append(f"peso {n} {unidad}" + (" por unidad" if peso_dicho_por_unidad(kg, [texto]) else ""))
+    return faltan
 
 
 def validar_datos_parciales(
@@ -742,7 +834,17 @@ def validar_cambio_pedido(cambio: dict, textos: Iterable[str]) -> Union[dict, st
         valor = _a_numero(cambio[campo])
         if valor is None or valor <= 0:
             return f"{campo} debe ser un número mayor a cero."
-        if not dicho(valor, textos, peso=peso):
+        if peso:  # sin probar libras u onzas que el cliente no nombró: 5 × 0.45 kg = 2.25 "parecía" 5 libras
+            valor = corregir_unidad_de_peso(valor, " ".join(textos))
+            cantidad = salida.get("cantidad") or 1
+            if cantidad > 1 and peso_dicho_por_unidad(valor / cantidad, textos):
+                valor = round(valor / cantidad, 4)  # el LLM ya lo multiplicó
+            dichos = [float(n.replace(",", ".")) * _factor_a_kg(u)
+                      for n, u in _PESO_CON_UNIDAD.findall(_sin_tildes(" ".join(textos).lower()))]
+            esta = dicho(valor, textos) or any(_cerca(valor, d) for d in dichos)
+        else:
+            esta = dicho(valor, textos)
+        if not esta:
             return f"{campo}={valor:g} no aparece en el mensaje del cliente: pasa el número tal como lo dijo, sin multiplicarlo."
         salida[clave] = valor
         base = str(cambio.get(f"{clave}_es") or "").lower()

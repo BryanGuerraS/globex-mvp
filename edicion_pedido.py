@@ -20,6 +20,7 @@ from typing import Dict, List, Optional, Tuple
 from borrador import (TAX_CERO, TAX_CONFIRMADO, TAX_DESCONOCIDO, TAX_FREE, TAX_INCLUIDO,
                       TAX_INCLUIDO_DESGLOSADO, _clave)
 from pricing_engine import GlobexPricingEngine
+from validaciones import dicho
 
 # ---------------------------------------------------------------- Lectura de lo que escribe el cliente
 _NOMBRES_OPCION = {
@@ -275,8 +276,15 @@ def _tax_de_tienda(linea: Dict, tax_free: bool):
     linea["tipo_precio"] = "base"
 
 
-def solo_lo_que_cambia(linea: Dict, cambio: Dict) -> Dict:
-    """Quita del cambio los datos que el LLM repite y ya son los del pedido (no están en el último mensaje)."""
+def solo_lo_que_cambia(linea: Dict, cambio: Dict, texto: str = "") -> Dict:
+    """Quita del cambio los datos que el LLM repite y ya son los del pedido.
+
+    Si el cliente los dijo en su mensaje se conservan: "los USD 30 son por las dos" o "el TAX es 0" repiten un
+    número que ya estaba, pero corrigen el pedido.
+    """
+    t = normalizar(texto)
+    dijo_tax_cero = bool(re.search(r"\btax\b|\bimpuesto", t)) and (
+        dicho(0, [texto]) or bool(re.search(r"\b(?:sin|no)\b", t)))
     n = linea.get("cantidad") or 1
     precio, peso = linea.get("precio_unitario_usd"), linea.get("peso_kg")
     tax = (linea.get("tax") or {}).get("monto_usd")
@@ -288,7 +296,9 @@ def solo_lo_que_cambia(linea: Dict, cambio: Dict) -> Dict:
             continue
         if campo in actuales and isinstance(valor, (int, float)) and any(
                 a is not None and abs(a - valor) < 0.005 for a in actuales[campo]):
-            continue
+            if not (dijo_tax_cero if campo == "tax_usd" and valor == 0 else
+                    dicho(valor, [texto], peso=campo == "peso_kg")):
+                continue
         if campo in ("producto", "tienda") and _clave(str(valor)) == _clave(linea.get(campo)):
             continue
         salida[campo] = valor
@@ -299,7 +309,7 @@ def solo_lo_que_cambia(linea: Dict, cambio: Dict) -> Dict:
     return salida
 
 
-def cambios_desde_lista(lineas: List[Dict], productos) -> Optional[List[Dict]]:
+def cambios_desde_lista(lineas: List[Dict], productos, texto: str = "") -> Optional[List[Dict]]:
     """El LLM volvió a pasar el pedido entero para corregir algo: solo las diferencias, por N.º de producto.
 
     None si no son los mismos productos (es otro pedido) o si no cambia nada.
@@ -319,7 +329,8 @@ def cambios_desde_lista(lineas: List[Dict], productos) -> Optional[List[Dict]]:
         libres.remove(i)
         linea = lineas[i]
         c = solo_lo_que_cambia(linea, {k: p.get(k) for k in ("tienda", "cantidad", "peso_kg")}
-                               | {"precio_usd": p.get("precio_unitario_usd"), "tax_usd": p.get("tax_tienda_usd")})
+                               | {"precio_usd": p.get("precio_unitario_usd"), "tax_usd": p.get("tax_tienda_usd")},
+                               texto)
         if c:
             cambios.append({"numero": i + 1, **c})
     return cambios or None
@@ -410,6 +421,11 @@ def texto_dudas(dudas: List[Dict], lineas: List[Dict]) -> str:
         return f"¿{de(d)} sigue siendo {_valor_duda(d)}{' en total' if d['campo'] == 'tax' else ''}?"
     return ("¿Estos totales se mantienen?\n" + "\n".join(f"• {de(d)}: {_valor_duda(d)}" for d in dudas)
             + "\n\nSi alguno cambió, escríbeme el nuevo.")
+
+
+def es_no_o_cambio(texto: str) -> bool:
+    """"No" o "sí, cambió": el total ya no es el que se le mostró."""
+    return es_no(texto) or bool(re.search(r"\b(?:ya\s+)?cambi(?:o|aron)\b|\bya no\b", normalizar(texto)))
 
 
 def texto_pedir_duda(dudas: List[Dict], lineas: List[Dict]) -> str:

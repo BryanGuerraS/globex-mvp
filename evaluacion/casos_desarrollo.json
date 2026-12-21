@@ -3278,7 +3278,8 @@
     "Una mochila Nike de 120 dólares, pesa 1 kg, y una casaca de Zara de 90 dólares, 1 kg",
     "perdón, la mochila cuesta 100 dólares",
     "agrégale unos audífonos de 40 dólares de 0.3 kg",
-    "ya no quiero la casaca"
+    "ya no quiero la casaca",
+    "sí"
    ],
    "esperado": {
     "tipo_final": [

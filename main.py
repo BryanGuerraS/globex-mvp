@@ -81,6 +81,8 @@ import faq_globex
 from resumen_caso import construir_resumen
 from validaciones import (
     numeros_en_texto,
+    datos_que_si_dijo,
+    total_en_respuesta,
     validar_cambio_pedido,
     extraer_nombre,
     nombre_en_frase,
@@ -263,6 +265,7 @@ REGLAS DE DISEÑO CONVERSACIONAL (MOBILE-FIRST):
    Si el cliente escribe el valor o el peso en palabras ("mil dólares", "medio kilo"), conviértelo a número al llamar a 'calcular_cotizacion'.
    Si el pedido tiene varios productos (de una o varias tiendas), pásalos todos en 'productos', uno por elemento, en una sola llamada. Cada uno necesita su precio y su peso; si el cliente dio un solo peso para todo, pásalo en peso_total_kg.
    Si el cliente da el precio de UNA unidad y varias unidades ("3 polos de USD 20 cada uno"), pasa el precio unitario en precio_unitario_usd y las unidades en cantidad. Si da el precio total, deja cantidad vacía.
+   Si escribe "USD 100 y 0,3 kg por unidad", los dos valores son por unidad: no preguntes si el precio es por unidad o total. Pregúntalo (una sola vez) solo si no lo dice.
    No preguntes por el TAX de la tienda: si el cliente no lo menciona, el motor usa un 7 % de referencia.
    Pasa siempre la tienda de cada producto si el cliente la dijo: en Amazon y eBay con la dirección de Globex el sistema aplica el tax free (TAX de tienda 0) y lo avisa al cliente; en las demás tiendas usa el TAX que diga el cliente o el 7 %. No pongas sin_tax=true por comprar en Amazon o eBay: lo hace el sistema.
    Si dice que su precio ya incluye el TAX (o que la tienda no le cobra TAX), pasa sin_tax=true. "Sin tax" significa que el precio NO lo incluye: deja sin_tax vacío. Si dice el monto del TAX en USD, pásalo en tax_tienda_usd. Solo si dice que su monto es el TOTAL con TAX y cuánto es el TAX ("pagué USD 107 en total, de eso 7 de TAX"), pasa precio_unitario_usd = total − TAX (100) y tax_tienda_usd = 7. Si da un precio y aparte el TAX ("una tablet de 400 dólares, el tax fue 28"), el precio es 400 y el TAX 28: no restes.
@@ -367,7 +370,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "enviar_formato_cotizacion",
-            "description": "Envía la lista de datos y los ejemplos para cotizar uno o varios productos. Úsala cuando quiere cotizar y aún no dio ningún dato, o pregunta cómo hacerlo.",
+            "description": "Envía la lista de datos y los ejemplos para cotizar. Úsala si quiere cotizar y no dio datos, o pregunta cómo hacerlo.",
             "parameters": {"type": "object", "properties": {}},
         },
     },
@@ -375,12 +378,12 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "editar_pedido",
-            "description": "Cambia o elimina productos de la cotización ya emitida. Pasa solo lo que cambia, con los números tal como los dijo el cliente.",
+            "description": "Cambia o elimina productos de la cotización emitida: solo lo que cambia, con los números tal como los dijo.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "cambios": {
-                        "type": "array",
+                        "type": ["array", "null"],
                         "items": {
                             "type": "object",
                             "properties": {
@@ -395,13 +398,13 @@ TOOLS = [
                                 "precio_es": {"type": ["string", "null"], "description": "'unidad' o 'total', si lo aclara."},
                                 "peso_kg": {"type": ["number", "null"]},
                                 "peso_es": {"type": ["string", "null"], "description": "'unidad' o 'total', si lo aclara."},
-                                "tax_usd": {"type": ["number", "null"], "description": "TAX total del producto, en USD."},
+                                "tax_usd": {"type": ["number", "null"], "description": "TAX total del producto, en USD (0 si dice que no paga)."},
                             },
                             "required": ["numero"],
                         },
                     },
+                    "peso_total_kg": {"type": ["number", "null"], "description": "Solo si se le preguntó el peso de todo el pedido."},
                 },
-                "required": ["cambios"],
             },
         },
     },
@@ -598,6 +601,22 @@ HORAS_CONTEXTO = 12
 MAX_MENSAJES_CONTEXTO = 40
 
 
+_NOTA_PROFORMA = re.compile(r"\n+(?:Los pesos se confirman en Miami\.\n)?⚠️ \*Nota importante:\*[^\n]*")
+
+
+def compactar_para_llm(texto: str) -> str:
+    """Textos fijos largos que el LLM no necesita releer (el cliente los recibió completos).
+
+    Cada llamada debe caber en los 8 000 tokens por minuto de una key gratuita de Groq, y al editar una cotización
+    se acumulan varias proformas y formatos en la conversación.
+    """
+    if TEXTO_FORMATO_COTIZAR in texto:
+        texto = texto.replace(TEXTO_FORMATO_COTIZAR, "[Globix envió la lista de datos para cotizar, con dos ejemplos]")
+    texto = _NOTA_PROFORMA.sub("", texto).replace("─" * 24 + "\n", "")
+    return re.sub(r"\n\[Opciones: [^\]]*\]$", "", texto) if texto_para_registro(
+        "", BOTONES_POST_COTIZACION).strip() in texto else texto
+
+
 def get_or_create_history(chat_id: str) -> List[Dict[str, str]]:
     """Reconstruye el historial del LLM desde SQLite en cada turno.
 
@@ -617,7 +636,7 @@ def get_or_create_history(chat_id: str) -> List[Dict[str, str]]:
         if emisor == "cliente":
             history.append({"role": "user", "content": texto})
         elif emisor.startswith("bot"):
-            history.append({"role": "assistant", "content": texto})
+            history.append({"role": "assistant", "content": compactar_para_llm(texto)})
         else:  # mensaje de un asesor humano enviado desde el dashboard
             history.append(
                 {"role": "assistant", "content": f"[Mensaje del asesor {emisor}]: {texto}"}
@@ -1475,12 +1494,22 @@ def _guardar_y_emitir(chat_id: str, lineas: List[Dict], peso_total: Optional[flo
     """Recalcula con las líneas ya validadas; si un producto no se admite, la cotización anterior queda intacta."""
     previo = borrador.leer(chat_id) or {}
     base = (previo.get("edicion") or {}).get("respaldo")
+    faltan = borrador.pendientes_de(lineas, peso_total)
+    if faltan:  # p. ej. empezó a agregar una mochila sin peso y, a mitad, eliminó otro producto
+        respaldo = base or {k: previo.get(k) for k in ("lineas", "peso_total_kg", "ultima_cotizacion", "pendientes")}
+        borrador.fijar(chat_id, lineas=lineas, peso_total_kg=peso_total, pendientes=faltan,
+                       edicion={"modo": "agregar", "respaldo": respaldo})
+        return {"edicion": True}, f"Hice el cambio. Para actualizar tu cotización me falta: {'; '.join(faltan)}. ¿Me lo escribes?"
     datos = {"lineas": lineas, "peso_total_kg": peso_total, "pendientes": borrador.pendientes_de(lineas, peso_total),
              "edicion": None}
     borrador.guardar(chat_id, datos, {"aceptada": True, "error": None, "total_usd": None})
     datos["lineas"] = borrador.leer(chat_id)["lineas"]
-    resultado, texto = emitir_cotizacion(chat_id, edicion.productos_para_motor(datos["lineas"]), peso_total, datos,
-                                         estado, textos)
+    try:
+        resultado, texto = emitir_cotizacion(chat_id, edicion.productos_para_motor(datos["lineas"]), peso_total, datos,
+                                             estado, textos)
+    except Exception:
+        borrador.restaurar(chat_id, {**previo, **(base or {})})  # un error nunca borra la cotización vigente
+        raise
     if "bloqueado_guardrail" in resultado:
         borrador.restaurar(chat_id, {**previo, **(base or {})})
         if esta_bot_activo(chat_id):
@@ -1505,7 +1534,14 @@ def avanzar_edicion(chat_id: str, estado: Dict, textos: List[str]):
         borrador.fijar(chat_id, edicion={**e, "modo": "confirmar_eliminar"})
         estado["menu"] = BOTONES_CONFIRMAR_ELIMINAR
         return {"edicion": True}, edicion.texto_confirmar_eliminar(lineas, e["eliminar"])
-    if e.get("dudas") and not e.get("preguntado"):
+    if e.get("dudas") and e.get("preguntado", 0) >= 2:
+        # Dijo que cambió: se le pide el valor una vez más; si no lo da, el TAX se estima y lo demás se mantiene
+        if e["preguntado"] == 2:
+            borrador.fijar(chat_id, edicion={**e, "modo": "confirmar_totales", "preguntado": 3})
+            return {"edicion": True}, edicion.texto_pedir_duda(e["dudas"], lineas)
+        for d in e["dudas"]:
+            lineas = [edicion.resolver_duda(l, d["campo"], None) if l["id"] == d["id"] else l for l in lineas]
+    elif e.get("dudas") and not e.get("preguntado"):
         borrador.fijar(chat_id, edicion={**e, "modo": "confirmar_totales", "preguntado": 1})
         estado["menu"] = BOTONES_CONFIRMAR_TOTALES
         return {"edicion": True}, edicion.texto_dudas(e["dudas"], lineas)
@@ -1518,8 +1554,19 @@ def avanzar_edicion(chat_id: str, estado: Dict, textos: List[str]):
     # Si el cliente solo dio el peso de todo el pedido, al quitar o cambiar unidades hay que preguntarlo
     if peso_total is not None and all(l.get("peso_kg") is not None for l in lineas):
         peso_total = None
-    if peso_total is not None and "peso_total" not in e and (
-            [(l["id"], l["cantidad"]) for l in lineas] != [(l["id"], l["cantidad"]) for l in b["lineas"]]):
+    antes = {l["id"]: l for l in b["lineas"]}
+    if peso_total is not None and "peso_total" not in e:
+        # Los productos con peso propio ajustan el total solos; los que no lo tienen obligan a preguntarlo
+        conocidos = {l["id"]: l.get("peso_kg") for l in lineas}
+        for id_, l in antes.items():
+            if l.get("peso_kg") is not None and conocidos.get(id_, 0) is not None:
+                peso_total = round(peso_total + (conocidos.get(id_) or 0) - l["peso_kg"], 4)
+        sin_peso = {i for i, l in antes.items() if l.get("peso_kg") is None}
+        preguntar = any(i not in conocidos or next(l for l in lineas if l["id"] == i)["cantidad"] != antes[i]["cantidad"]
+                        for i in sin_peso)
+    else:
+        preguntar = False
+    if preguntar or (peso_total is not None and peso_total <= 0):
         borrador.fijar(chat_id, edicion={**e, "modo": "pedir_peso_total"})
         return {"edicion": True}, ("¿Cuánto pesa ahora todo el pedido, en kg? Puede ser un aproximado; antes eran "
                                    f"{peso_total:g} kg.")
@@ -1538,8 +1585,26 @@ def _iniciar_edicion(chat_id: str, accion: str, indices: List[int], estado: Dict
     if accion == "eliminar":
         borrador.fijar(chat_id, edicion={"propuesta": propuesta, "eliminar": ids, "dudas": e.get("dudas", [])})
         return avanzar_edicion(chat_id, estado, textos)
-    borrador.fijar(chat_id, edicion={"modo": "modificar", "ids": ids, "propuesta": propuesta})
+    borrador.fijar(chat_id, edicion={"modo": "modificar", "ids": ids, "propuesta": propuesta,
+                                     "dudas": e.get("dudas", [])})
     return {"edicion": True}, edicion.texto_modificar(lineas, indices)
+
+
+_CAMPOS_CAMBIO = {"numero", "accion", "producto", "tienda", "cantidad", "sumar_unidades", "precio_usd", "precio_es",
+                  "peso_kg", "peso_es", "tax_usd"}
+# El LLM usa a veces los nombres de calcular_cotizacion: valen igual (antes ese dato se perdía sin avisar)
+_ALIAS_CAMBIO = {"precio_unitario_usd": "precio_usd", "tax_tienda_usd": "tax_usd", "peso_total_kg": "peso_kg"}
+
+
+def _normalizar_cambio(c) -> Dict:
+    """Cambio con los nombres de editar_pedido. `sin_tax` pasa a TAX 0; un campo desconocido queda en 'desconocidos'."""
+    if not isinstance(c, dict):
+        return {}
+    salida = {_ALIAS_CAMBIO.get(k, k): v for k, v in c.items() if v is not None}
+    if salida.pop("sin_tax", None) is True:
+        salida.setdefault("tax_usd", 0)
+    otros = [k for k in salida if k not in _CAMPOS_CAMBIO]
+    return {**{k: v for k, v in salida.items() if k in _CAMPOS_CAMBIO}, **({"desconocidos": otros} if otros else {})}
 
 
 def editar_pedido(chat_id: str, args: Dict, texto: str, textos: List[str], estado: Dict):
@@ -1547,17 +1612,27 @@ def editar_pedido(chat_id: str, args: Dict, texto: str, textos: List[str], estad
     b = borrador.leer(chat_id) or {}
     if not borrador.cotizado(b):
         return {"error": "Aún no hay una cotización emitida: usa calcular_cotizacion o registrar_datos_pedido."}, None
-    cambios = args.get("cambios")
+    cambios = args.get("cambios") or []
+    e = dict(b.get("edicion") or {})
+    if args.get("peso_total_kg") and e.get("modo") == "pedir_peso_total":
+        peso = validar_cambio_pedido({"peso_kg": args["peso_total_kg"]}, [texto])
+        if isinstance(peso, str):
+            return {"error": peso}, None
+        borrador.fijar(chat_id, edicion={**e, "peso_total": peso["peso"]})
+        return avanzar_edicion(chat_id, estado, textos)
     if not isinstance(cambios, list) or not cambios:
         return {"error": "Pasa en 'cambios' al menos un producto con lo que cambia."}, None
-    e = dict(b.get("edicion") or {})
     base = b["lineas"]
     propuesta = list(e.get("propuesta") or base)
     dudas, eliminar = list(e.get("dudas") or []), list(e.get("eliminar") or [])
     recientes = textos[-3:] if e.get("modo") else [texto]
     e.pop("duplicado", None)
     for c in cambios:
-        numero = c.get("numero") if isinstance(c, dict) else None
+        c = _normalizar_cambio(c)
+        if c.get("desconocidos"):
+            return {"error": f"Campos no válidos: {', '.join(c['desconocidos'])}. Usa solo: "
+                             f"{', '.join(sorted(_CAMPOS_CAMBIO))}."}, None
+        numero = c.get("numero")
         if not isinstance(numero, int) or not 1 <= numero <= len(base):
             return {"error": f"'numero' debe ser el N.º del producto en el pedido vigente (1 a {len(base)})."}, None
         original = base[numero - 1]
@@ -1568,7 +1643,7 @@ def editar_pedido(chat_id: str, args: Dict, texto: str, textos: List[str], estad
         ambiguo = len(iguales) > 1 and not elegido and not dijo_numero
         borra = str(c.get("accion") or "").lower().startswith("elim")
         actual = next((l for l in propuesta if l["id"] == original["id"]), original)
-        c = edicion.solo_lo_que_cambia(actual, c)
+        c = edicion.solo_lo_que_cambia(actual, c, texto)
         validado = {} if borra else validar_cambio_pedido(c, recientes)
         if isinstance(validado, str):
             return {"error": f"N.º {numero}: {validado}"}, None
@@ -1577,6 +1652,9 @@ def editar_pedido(chat_id: str, args: Dict, texto: str, textos: List[str], estad
             continue
         propuesta, dudas, eliminar = _aplicar_a_propuesta(propuesta, dudas, eliminar, original["id"], validado, borra)
     nueva = {**e, "propuesta": propuesta, "dudas": dudas, "eliminar": eliminar}
+    if e.get("preguntado") == 1 and {(d["id"], d["campo"], d["valor"]) for d in dudas} != {
+            (d["id"], d["campo"], d["valor"]) for d in e.get("dudas") or []}:
+        nueva["preguntado"] = 0  # contestó una parte o cambió otra cosa: lo que queda se vuelve a confirmar
     if e.get("modo") == "agregar":
         nueva.pop("respaldo", None)
     borrador.fijar(chat_id, edicion=nueva)
@@ -1600,13 +1678,33 @@ def _aplicar_a_propuesta(propuesta, dudas, eliminar, id_: str, cambio: Dict, bor
     return [nueva if l["id"] == id_ else l for l in propuesta], dudas, eliminar
 
 
+def aviso_datos_ya_dichos(productos: List[Dict], texto: str, estado: Dict) -> Optional[Dict]:
+    """El LLM registró como pendiente un dato que el mensaje ya trae ("USD 100 y 0,3 kg por unidad").
+
+    Se le devuelve, una vez por turno, para que lo use en vez de volver a preguntárselo al cliente.
+    """
+    if len(productos) != 1 or not isinstance(productos[0], dict) or estado.get("aviso_datos"):
+        return None
+    dijo = datos_que_si_dijo(productos[0], texto)
+    if not dijo:
+        return None
+    estado["aviso_datos"] = True
+    return {"error": f"El cliente ya dijo en este mensaje: {'; '.join(dijo)}. No se lo preguntes: usa esos datos y llama "
+                     "a la herramienta otra vez."}
+
+
 def agregar_al_pedido(chat_id: str, args: Dict, texto: str, textos: List[str], estado: Dict, parcial: bool):
     """Suma productos nuevos a la cotización: los que ya estaban no se vuelven a leer ni a validar."""
     b = borrador.leer(chat_id) or {}
     e = b.get("edicion") or {}
     respaldo = e.get("respaldo") or {k: b.get(k) for k in ("lineas", "peso_total_kg", "ultima_cotizacion", "pendientes")}
     base = respaldo["lineas"]
-    mensaje = set(edicion.normalizar(texto).split())
+    # Los datos del producto nuevo salen de lo que escribió desde que empezó a agregar: el "ya incluye el TAX" o el
+    # "por unidad" de un producto anterior no se le aplican
+    inicio = e.get("inicio") or (TEXTO_POR_OPCION["agregar"] if e.get("modo") == "agregar" else texto)
+    desde = max([i for i, t in enumerate(textos) if t == inicio] or [max(0, len(textos) - 3)])
+    textos = textos[desde:]
+    mensaje = {p.rstrip("s") for p in edicion.normalizar(" ".join(textos)).split()}
 
     def iguales(p):
         return [l for l in base if borrador._clave(l.get("producto")) == borrador._clave(p.get("producto"))
@@ -1615,9 +1713,14 @@ def agregar_al_pedido(chat_id: str, args: Dict, texto: str, textos: List[str], e
     brutos = [p for p in (args.get("productos") or []) if isinstance(p, dict)]
     # El LLM a veces repite los que ya estaban: solo cuentan los que el cliente nombra en este mensaje
     nuevos = [p for p in brutos if not iguales(p)
-              or set(edicion.normalizar(p.get("producto")).split()) <= mensaje]
+              or {x.rstrip("s") for x in edicion.normalizar(p.get("producto")).split()} <= mensaje]
+    if not nuevos and 0 < len(brutos) < len(base):
+        nuevos = brutos  # no repitió el pedido entero: es el producto nuevo, quizá escrito con una falta
     if not nuevos:
         return {"error": "Esos productos ya están en la cotización. Pasa solo los nuevos."}, None
+    aviso = aviso_datos_ya_dichos(nuevos, texto, estado) if parcial and args.get("peso_total_kg") is None else None
+    if aviso:
+        return aviso, None
     datos_nuevos = {"productos": nuevos, "peso_total_kg": args.get("peso_total_kg")}
     validacion = (validar_datos_parciales if parcial else validar_productos)(
         datos_nuevos, textos, estado["pesos_referenciales"])
@@ -1630,7 +1733,7 @@ def agregar_al_pedido(chat_id: str, args: Dict, texto: str, textos: List[str], e
     ultimo = max([int(l["id"][1:]) for l in base] or [0])
     for i, l in enumerate(nuevas, 1):
         l["id"] = f"P{ultimo + i}"
-    en_edicion = {"modo": "agregar", "respaldo": respaldo}
+    en_edicion = {"modo": "agregar", "respaldo": respaldo, "inicio": inicio}
     peso_total = None
     if respaldo.get("peso_total_kg") is not None:  # el pedido tenía un solo peso para todo
         peso_total = respaldo["peso_total_kg"] + (peso_nuevos or sum(l["peso_kg"] or 0 for l in nuevas))
@@ -1638,7 +1741,8 @@ def agregar_al_pedido(chat_id: str, args: Dict, texto: str, textos: List[str], e
         peso_total = sum(l["peso_kg"] or 0 for l in base) + peso_nuevos
     repetida = next(((n, iguales({"producto": n["producto"], "tienda": n["tienda"]})[0]) for n in nuevas
                      if iguales({"producto": n["producto"], "tienda": n["tienda"]})), None)
-    if repetida and not parcial and not re.search(r"\bm[aá]s\b|\botr[oa]s?\b", texto.lower()):
+    if repetida and not parcial and not re.search(r"\bm[aá]s\b|\botr[oa]s?\b", " ".join(
+            t for t in textos if not edicion.opcion_escrita(t, [], False) and t != TEXTO_POR_OPCION["agregar"]).lower()):
         nueva, previa = repetida
         borrador.fijar(chat_id, edicion={**en_edicion, "modo": "confirmar_duplicado", "nuevas": nuevas,
                                          "par": [nueva["id"], previa["id"]], "peso_total": peso_total})
@@ -1650,7 +1754,9 @@ def agregar_al_pedido(chat_id: str, args: Dict, texto: str, textos: List[str], e
         nuevas, base = _unir_repetida(base, nuevas, repetida[0]["id"], repetida[1]["id"], sumar=True)
     lineas = base + nuevas
     if parcial:
-        faltan = borrador.pendientes_de(lineas, peso_total)
+        faltan = borrador.pendientes_de(nuevas, peso_nuevos)
+        if faltan:  # sin su peso, el total anterior no cubre al producto nuevo
+            peso_total = respaldo.get("peso_total_kg")
         borrador.fijar(chat_id, lineas=lineas, peso_total_kg=peso_total, pendientes=faltan, edicion=en_edicion)
         return {"registrado": True, "faltan": faltan,
                 "instruccion": "Pide solo lo que falta de los productos nuevos, en un mensaje. Con todo completo, "
@@ -1703,12 +1809,6 @@ def ultimo_mensaje_del_bot(chat_id: str) -> str:
                  if (m.get("emisor") or "").startswith("bot")), "")
 
 
-def _numero_unico(texto: str) -> Optional[float]:
-    """El número de una respuesta corta ("ahora son 45 dólares"); None si hay varios o el mensaje es largo."""
-    numeros = numeros_en_texto([texto])
-    return numeros[0] if len(set(numeros)) == 1 and len(texto.split()) <= 7 else None
-
-
 def atender_edicion(chat_id: str, texto: str, textos: List[str], estado: Dict):
     """Respuestas inequívocas de la edición, sin LLM. None = el mensaje lo interpreta el LLM."""
     b = borrador.leer(chat_id) or {}
@@ -1738,6 +1838,8 @@ def atender_edicion(chat_id: str, texto: str, textos: List[str], estado: Dict):
             borrador.restaurar(chat_id, {**b, **e["respaldo"]})
         else:
             borrador.fijar(chat_id, edicion=None)
+        if not borrador.cotizado(borrador.leer(chat_id)):
+            return {"edicion": True}, "De acuerdo, seguimos con la nueva. ¿Qué producto deseas cotizar?"
         return _con_menu_de_cotizacion(chat_id, TEXTO_CAMBIO_CANCELADO, estado)
 
     si, no = edicion.es_si(texto), edicion.es_no(texto)
@@ -1746,10 +1848,13 @@ def atender_edicion(chat_id: str, texto: str, textos: List[str], estado: Dict):
         borrador.fijar(chat_id, edicion={**e, "propuesta": propuesta, "eliminar": []})
         return avanzar_edicion(chat_id, estado, textos)
     if modo == "confirmar_totales":
-        valor = _numero_unico(texto) if len(e["dudas"]) == 1 else None
+        una = e["dudas"][0] if len(e["dudas"]) == 1 else None
+        cantidad = next((l["cantidad"] for l in e["propuesta"] if una and l["id"] == una["id"]), 1)
+        valor = total_en_respuesta(texto, una["campo"], cantidad) if una else None
+        no = edicion.es_no_o_cambio(texto)
         if si or valor is not None or edicion.no_sabe(texto) or (no and e.get("preguntado", 0) > 1):
             propuesta = e["propuesta"]
-            for d in e["dudas"] if not si else []:
+            for d in e["dudas"] if valor is not None or not si else []:
                 propuesta = [edicion.resolver_duda(l, d["campo"], valor) if l["id"] == d["id"] else l for l in propuesta]
             borrador.fijar(chat_id, edicion={**e, "propuesta": propuesta, "dudas": []})
             return avanzar_edicion(chat_id, estado, textos)
@@ -1758,12 +1863,15 @@ def atender_edicion(chat_id: str, texto: str, textos: List[str], estado: Dict):
             return {"edicion": True}, edicion.texto_pedir_duda(e["dudas"], e["propuesta"])
     if modo == "confirmar_duplicado":
         t = edicion.normalizar(texto)
-        sumar = si or bool(re.search(r"\bmas\b", t))
-        if sumar or no or re.search(r"\b(?:total|dejar?)\b", t):
+        dejar = no or bool(re.search(r"\b(?:total|dejar?|deja[lr]?[oa]s?)\b", t))
+        sumar = not dejar and (si or bool(re.search(r"\bmas\b", t)))
+        if sumar or dejar:
             base = e["respaldo"]["lineas"]
             nuevas, base = _unir_repetida(base, e["nuevas"], *e["par"], sumar=sumar)
             estado["cambios"] = edicion.resumen_cambios(e["respaldo"]["lineas"], base + nuevas)
-            return _guardar_y_emitir(chat_id, base + nuevas, e.get("peso_total") if sumar else None, estado, textos)
+            sin_peso = any(l.get("peso_kg") is None for l in base + nuevas)
+            peso = e.get("peso_total") if sumar else (e["respaldo"].get("peso_total_kg") if sin_peso else None)
+            return _guardar_y_emitir(chat_id, base + nuevas, peso, estado, textos)
     if modo == "confirmar_retomar" and (si or no):
         if no:
             borrador.fijar(chat_id, edicion=None)
@@ -1774,7 +1882,7 @@ def atender_edicion(chat_id: str, texto: str, textos: List[str], estado: Dict):
         if datos:
             return _guardar_y_emitir(chat_id, datos["lineas"], datos["peso_total_kg"], estado, textos)
     if modo == "pedir_peso_total":
-        valor = _numero_unico(texto)
+        valor = total_en_respuesta(texto, "peso_total")
         if valor or edicion.no_sabe(texto):
             borrador.fijar(chat_id, edicion={**e, "peso_total": valor or b["peso_total_kg"]})
             return avanzar_edicion(chat_id, estado, textos)
@@ -1815,6 +1923,7 @@ def atender_edicion(chat_id: str, texto: str, textos: List[str], estado: Dict):
 
 async def atender_opcion(chat_id: str, sender_name: str, opcion: str) -> Optional[str]:
     """Opciones de los menús que se responden al instante, sin LLM. Devuelve el estado para el webhook."""
+    borrador.descartar_edicion_vencida(chat_id)
     if opcion == "asesor":
         await derivar_a_asesor(chat_id, sender_name)
         return "derived_to_advisor"
@@ -1834,7 +1943,10 @@ async def atender_opcion(chat_id: str, sender_name: str, opcion: str) -> Optiona
             texto = TEXTO_SIN_COTIZACION + TEXTO_FORMATO_COTIZAR
         elif opcion == "agregar":
             respaldo = {k: b.get(k) for k in ("lineas", "peso_total_kg", "ultima_cotizacion", "pendientes")}
-            borrador.fijar(chat_id, edicion={"modo": "agregar", "respaldo": respaldo}, paso_a_paso=None)
+            pedido = [m["texto"] for m in obtener_mensajes_chat(chat_id) if m.get("emisor") == "cliente"][-1:]
+            borrador.fijar(chat_id, edicion={"modo": "agregar", "respaldo": respaldo,
+                                             "inicio": pedido[0] if pedido else TEXTO_POR_OPCION["agregar"]},
+                           paso_a_paso=None)
             texto = TEXTO_FORMATO_COTIZAR
         else:
             borrador.fijar(chat_id, edicion={"modo": "elegir"})
@@ -1914,13 +2026,18 @@ def ejecutar_herramienta(
     if nombre_funcion in ("calcular_cotizacion", "registrar_datos_pedido") and estado.get("resultado_calculo") is None:
         actual = borrador.leer(chat_id) or {}
         agregando = (actual.get("edicion") or {}).get("modo") == "agregar"
+        pedidos = args.get("productos") if isinstance(args.get("productos"), list) else []
+        if nombre_funcion == "registrar_datos_pedido" and not agregando and args.get("peso_total_kg") is None:
+            aviso = aviso_datos_ya_dichos(pedidos, texto_consolidado, estado)
+            if aviso:
+                return aviso, None
         if (agregando or (borrador.cotizado(actual) and borrador.vigente(actual)
                           and _AGREGA_EXPLICITO.search(texto_consolidado.lower()))) and actual.get("lineas"):
             return agregar_al_pedido(chat_id, args, texto_consolidado, textos_cliente, estado,
                                      parcial=nombre_funcion == "registrar_datos_pedido")
         # Los mismos productos con un dato distinto: es una corrección, con las reglas de la edición
         if borrador.cotizado(actual) and borrador.vigente(actual):
-            cambios = edicion.cambios_desde_lista(actual["lineas"], args.get("productos"))
+            cambios = edicion.cambios_desde_lista(actual["lineas"], args.get("productos"), texto_consolidado)
             if cambios:
                 resultado, texto = editar_pedido(chat_id, {"cambios": cambios}, texto_consolidado, textos_cliente, estado)
                 if "error" not in resultado:
@@ -2418,6 +2535,7 @@ async def _procesar_turno(
         await send_meta_whatsapp_message(chat_id, bot_reply)
         return
 
+    borrador.descartar_edicion_vencida(chat_id)
     # 🔢 Opción del menú de la cotización escrita por número o nombre: igual que tocarla
     opcion = opcion_del_mensaje(chat_id, texto_consolidado)
     if opcion:

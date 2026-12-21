@@ -263,6 +263,15 @@ class ClienteGroqConRespaldo:
         rpd = self._limites.get(nombre, {}).get("rpd")
         return rpd - len(self._solicitudes_dia[nombre]) if rpd else float("inf")
 
+    def _exigible(self, nombre, necesita: float) -> float:
+        """Tokens que se le piden a la key: la estimación, sin pasar de su minuto completo.
+
+        La estimación es aproximada (caracteres / token). Si supera el límite por minuto, ninguna espera la haría
+        caber y Globix esperaba en bucle hasta un minuto (21/12); con el minuto casi entero libre se intenta, y si de
+        verdad no cabe responde un 413, que ya pasa a otra key o acorta la conversación."""
+        tpm = self._limites.get(nombre, {}).get("tpm")
+        return min(necesita, tpm * 0.98) if tpm else necesita
+
     def carga(self, nombre, necesita: int, ahora: float) -> Tuple[bool, float]:
         """(cabe, carga) de la key si recibe esta llamada.
 
@@ -270,6 +279,7 @@ class ClienteGroqConRespaldo:
         y día de solicitudes). Elegir siempre la de menor carga reparte las llamadas en proporción a la cuota
         de cada key: ninguna llega a su límite mientras otra tenga holgura."""
         lim = self._limites.get(nombre, {})
+        necesita = self._exigible(nombre, necesita)
         fracciones = []
         cabe = True
         self._solicitudes[nombre] = [t for t in self._solicitudes[nombre] if ahora - t < 60]
@@ -296,6 +306,7 @@ class ClienteGroqConRespaldo:
         Con el límite conocido no hace falta probar y recibir un 429: se sabe cuándo sale del minuto la
         solicitud o los tokens que sobran."""
         lim = self._limites.get(nombre, {})
+        necesita = self._exigible(nombre, necesita)
         espera = 0.0
         rpm = self.limite_rpm(nombre)
         recientes = sorted(t for t in self._solicitudes[nombre] if ahora - t < 60)
@@ -308,8 +319,6 @@ class ClienteGroqConRespaldo:
             espera = max(espera, min(medida[2] - ahora, falta / (lim["tpm"] / 60)) if lim.get("tpm")
                          else medida[2] - ahora)
         elif lim.get("tpm") and not (medida and ahora < medida[2]):
-            if necesita > lim["tpm"]:
-                return float("inf")
             gasto = sorted((t, n) for t, n in self._gasto[nombre] if ahora - t < 60)
             total = sum(n for _, n in gasto)
             for t, n in gasto:  # saca los consumos más antiguos hasta que la llamada quepa

@@ -158,6 +158,13 @@ def restaurar(chat_id: str, datos: Dict):
     guardar_borrador(chat_id, {**datos, "edicion": None, "actualizado_at": ahora().strftime("%Y-%m-%d %H:%M:%S")})
 
 
+def descartar_edicion_vencida(chat_id: str):
+    """Una edición a medias de otra conversación (más de 12 h) no se mezcla con lo que escribe hoy el cliente."""
+    b = obtener_borrador(chat_id)
+    if b and b.get("edicion") and not vigente(b):
+        guardar_borrador(chat_id, {**b, **(b["edicion"].get("respaldo") or {}), "edicion": None})  # conserva su fecha
+
+
 def cotizado(borrador: Optional[Dict]) -> bool:
     """Hay una cotización emitida con productos: se puede ampliar, modificar o continuar."""
     b = borrador or {}
@@ -329,6 +336,11 @@ _MODO_PARA_LLM = {
     "elegir": "El cliente está eligiendo qué producto modificar o eliminar: usa 'editar_pedido'.",
     "modificar": "El cliente está corrigiendo los productos {numeros}: pasa sus cambios a 'editar_pedido'.",
     "confirmar_eliminar": "Se le preguntó si retira un producto y aún no confirma.",
+    "pedir_peso_total": "Se le preguntó cuánto pesa ahora TODO el pedido: pásalo en 'peso_total_kg' de 'editar_pedido'.",
+    "confirmar_duplicado": "Se le preguntó si agrega más unidades de un producto que ya tenía o deja ese total.",
+    "elegir_duplicado": "Se le pidió el número del producto que quiere cambiar (hay dos con el mismo nombre).",
+    "elegir_cotizacion": "Se le pidió el número de la cotización anterior que quiere retomar ('retomar_cotizacion').",
+    "confirmar_retomar": "Se le preguntó si retoma una cotización anterior y aún no confirma.",
     "confirmar_totales": "Se le preguntó si estos totales siguen igual: {dudas}. Si da un valor nuevo, pásalo a "
                          "'editar_pedido' con ese producto.",
 }

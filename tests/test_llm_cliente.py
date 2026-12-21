@@ -434,3 +434,18 @@ def test_descanso_proactivo_solo_hasta_recuperar_lo_que_falta():
     c._ultimo_consumo = 2750
     c.create(model="m", messages=[{"role": "user", "content": "hola"}])
     assert 10 <= c._pausado_hasta["k"] <= 20
+
+
+def test_llamada_estimada_sobre_el_limite_se_intenta_sin_esperar_en_bucle():
+    """21/12: con una estimación mayor a 8 000 tokens, Globix esperaba 0.1 s más de mil veces sin llamar nunca."""
+    reloj, esperas = Reloj(), []
+    k = FalsoConCuota("k", {"x-ratelimit-remaining-tokens": "2000", "x-ratelimit-reset-tokens": "45s"}, total_tokens=6000)
+
+    def dormir(s):
+        esperas.append(s)
+        reloj.t += s
+    c = ClienteGroqConRespaldo([("k", k)], reloj=reloj, dormir=dormir, limites={"tpm": 8000})
+    largo = [{"role": "user", "content": "x" * 30000}]  # se estima en más de 8 000 tokens
+    c.create(model="m", messages=largo)
+    c.create(model="m", messages=largo)
+    assert k.llamadas == 2 and len(esperas) <= 3 and sum(esperas) <= 60

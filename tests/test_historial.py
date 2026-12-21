@@ -152,3 +152,13 @@ def test_mensaje_atrasado_repetido_no_se_responde_dos_veces(webhook):
     r = _post_firmado(cliente, payload)
     assert r.json() == {"status": "duplicate_ignored"}
     assert encolados == ["51900000102"]
+
+
+def test_historial_compacta_los_textos_fijos_largos():
+    from pricing_engine import GlobexPricingEngine as E
+    proforma = E.formatear_mensaje_whatsapp(E.calcular_pedido([
+        {"producto": "taza", "precio_unitario": 10, "cantidad": 1, "peso_kg": 1, "tax": None}]))
+    corto = main.compactar_para_llm(proforma)
+    assert "TOTAL ESTIMADO" in corto and "Nota importante" not in corto
+    assert "[Globix envió la lista" in main.compactar_para_llm(main.TEXTO_FORMATO_COTIZAR)
+    assert main.compactar_para_llm("¿Cuánto pesa? 📦") == "¿Cuánto pesa? 📦"
