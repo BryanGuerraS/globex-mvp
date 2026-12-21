@@ -3,7 +3,7 @@
   "caminos": [
     {
       "id": "CAM-01",
-      "descripcion": "Saludo → Cotizar envío → datos completos → Continuar con la compra → asesor → nombre",
+      "descripcion": "Saludo → Cotizar envío → datos completos → Continuar con la compra → recojo en Lima → nombre → asesor",
       "acciones": [
         {
           "texto": "Hola"
@@ -18,7 +18,7 @@
           "boton": "Continuar con la compra"
         },
         {
-          "boton": "Hablar con un asesor"
+          "boton": "Recojo en Lima"
         },
         {
           "texto": "Ana Torres"
@@ -29,7 +29,8 @@
         "total_usd": 148.2,
         "deriva": true,
         "contiene": [
-          "7270 NW 35th Terrace"
+          "7270 NW 35th Terrace",
+          "Un asesor ya tiene tu cotización y tus datos"
         ],
         "max_turnos_hasta_cotizar": 3
       }
@@ -558,6 +559,62 @@
         "cotiza": true,
         "total_usd": 390.0,
         "deriva": false
+      }
+    },
+    {
+      "id": "CAM-27",
+      "descripcion": "Continuar con la compra → envío a provincia → da sus datos → asesor",
+      "acciones": [
+        {
+          "texto": "Zapatillas Nike de nike.com, 1 par, USD 120, pesan 1.2 kg"
+        },
+        {
+          "boton": "Continuar con la compra"
+        },
+        {
+          "boton": "Envío a provincia"
+        },
+        {
+          "texto": "María Quispe Mamani, DNI 45678912, 987654321, a Arequipa, agencia Shalom Arequipa Centro"
+        }
+      ],
+      "esperado": {
+        "cotiza": true,
+        "deriva": true,
+        "contiene": [
+          "Celular",
+          "Tengo los datos del envío a Arequipa"
+        ]
+      }
+    },
+    {
+      "id": "CAM-28",
+      "descripcion": "Continuar con la compra → pregunta algo → responde con sus palabras → asesor",
+      "acciones": [
+        {
+          "texto": "Zapatillas Nike de nike.com, 1 par, USD 120, pesan 1.2 kg"
+        },
+        {
+          "texto": "4"
+        },
+        {
+          "texto": "¿cuánto demora en llegar?"
+        },
+        {
+          "texto": "que me lo lleven a mi domicilio en Surco"
+        },
+        {
+          "texto": "soy Luis Ramos"
+        }
+      ],
+      "esperado": {
+        "cotiza": true,
+        "deriva": true,
+        "contiene": [
+          "5 días hábiles",
+          "¿Cómo recibirás tu pedido en Perú?",
+          "Un asesor ya tiene tu cotización"
+        ]
       }
     }
   ]

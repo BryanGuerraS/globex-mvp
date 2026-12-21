@@ -410,6 +410,20 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "registrar_entrega",
+            "description": "Solo si el cliente está CONTINUANDO SU COMPRA: guarda cómo recibirá el pedido y su nombre.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "entrega": {"type": ["string", "null"], "description": "'recojo' (oficina de Lima), 'delivery' (en Lima) o 'provincia'."},
+                    "nombre": {"type": ["string", "null"], "description": "Nombre y apellido del cliente, si lo dijo."},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "retomar_cotizacion",
             "description": "Vuelve a una de las COTIZACIONES ANTERIORES del cliente (el sistema se la muestra y le pide confirmar).",
             "parameters": {
@@ -922,7 +936,11 @@ NOMBRE_COMPLETO_OPCION = {"modificar": "Modificar o eliminar productos"}  # la f
 BOTONES_CONFIRMAR_ELIMINAR = [("edit_si", "Sí, retirar"), ("edit_no", "No, conservar")]
 BOTONES_CONFIRMAR_TOTALES = [("edit_si", "Sí, se mantiene"), ("edit_no", "No, cambió")]
 BOTONES_CONFIRMAR_RETOMAR = [("edit_si", "Sí, retomar"), ("edit_no", "No, dejarla")]
-BOTONES_EDICION = BOTONES_CONFIRMAR_ELIMINAR + BOTONES_CONFIRMAR_TOTALES + BOTONES_CONFIRMAR_RETOMAR
+# Continuar con la compra: cómo recibirá el pedido (con eso y su nombre, el caso pasa al asesor)
+BOTONES_ENTREGA = [("ent_recojo", "Recojo en Lima"), ("ent_delivery", "Delivery en Lima"),
+                   ("ent_provincia", "Envío a provincia")]
+RESPUESTAS_INMEDIATAS = {"edit_si", "edit_no"} | {i for i, _ in BOTONES_ENTREGA}
+BOTONES_EDICION = BOTONES_ENTREGA + BOTONES_CONFIRMAR_ELIMINAR + BOTONES_CONFIRMAR_TOTALES + BOTONES_CONFIRMAR_RETOMAR
 BOTONES_RECUPERACION = [("cotizar", "Cotizar envío"), ("asesor", "Hablar con asesor")]
 # Después de una FAQ: la respuesta va sola y luego esta pregunta con botones (aprobado 05/11)
 TEXTO_CIERRE_FAQ = "¿Te ayudo con algo más? 😊"
@@ -951,6 +969,18 @@ TEXTO_COTIZACION_VACIA = "Tu cotización quedó vacía. ¿Qué producto deseas c
 TEXTO_SIN_COTIZACION = "No encuentro una cotización tuya en este chat, así que empecemos una nueva.\n\n"
 TEXTO_CAMBIO_CANCELADO = "Listo, tu cotización quedó como estaba."
 TEXTO_DERIVACION_COTIZACION = "Te comunicaré con un asesor y le enviaré tu cotización actualizada junto con tu consulta."
+TEXTO_PREGUNTA_ENTREGA = "¿Cómo recibirás tu pedido en Perú?"
+TEXTO_COMPRA_ASESOR = "Con tus datos, un asesor continuará tu compra por este chat."
+TEXTO_COMPRA_NOMBRE = "Perfecto. ¿Me indicas tu nombre y apellido para pasarle tu pedido al asesor? 😊"
+TEXTO_COMPRA_PROVINCIA = (
+    "Perfecto. Para el envío a provincia por Shalom, escríbeme en un solo mensaje:\n"
+    "• Nombre completo del destinatario, como figura en su DNI\n"
+    "• DNI\n"
+    "• Celular\n"
+    "• Ciudad de destino\n"
+    "• Agencia Shalom donde lo recogerá, si ya la sabes\n\n"
+    "Si prefieres otra empresa de transporte, dímelo."
+)
 TEXTO_SEGUIR_EDITANDO = "Cuando quieras, seguimos con los cambios de tu cotización."
 # Si el chat lo atiende un asesor y el cliente escribe o toca un botón: se le avisa una vez, sin que el bot
 # responda en paralelo con el asesor.
@@ -973,6 +1003,9 @@ TEXTO_POR_OPCION = {
     "agregar": "Quiero agregar más productos",
     "modificar": "Quiero modificar o eliminar productos",
     "cotizar_otro": "Quiero una nueva cotización",
+    "ent_recojo": "Recojo en Lima",
+    "ent_delivery": "Delivery en Lima",
+    "ent_provincia": "Envío a provincia",
     "edit_si": "Sí",
     "edit_no": "No",
     "rastrear": "Quiero rastrear un paquete",
@@ -1051,8 +1084,13 @@ async def enviar_pasos_compra(chat_id: str):
     await send_meta_whatsapp_message(chat_id, pasos)
     await enviar_flyer(chat_id, "direccion_miami")
     direccion = KB_GLOBEX["direccion_miami"]["contenido"]
-    opciones = BOTONES_POST_COTIZACION if borrador.cotizado(borrador.leer(chat_id)) else BOTONES_RECUPERACION
-    await enviar_y_registrar_menu(chat_id, f"{direccion}\n\n{TEXTO_MENU_COTIZACION}", opciones)
+    if not borrador.cotizado(borrador.leer(chat_id)):
+        await enviar_y_registrar_menu(chat_id, f"{direccion}\n\n{TEXTO_MENU_COTIZACION}", BOTONES_RECUPERACION)
+        return
+    # Es el cliente con más intención de comprar: se le pide lo necesario y el caso pasa al asesor
+    borrador.fijar(chat_id, compra={"nombre": bool(nombre_confirmado(chat_id))})
+    await enviar_y_registrar_menu(
+        chat_id, f"{direccion}\n\n{TEXTO_PREGUNTA_ENTREGA} {TEXTO_COMPRA_ASESOR}", BOTONES_ENTREGA)
 
 
 async def enviar_lista_otras_consultas(chat_id: str):
@@ -1455,7 +1493,7 @@ def emitir_cotizacion(chat_id: str, productos: List[Dict], peso_total: Optional[
         return {"derivado": True}, con_pedido_de_nombre(TEXTO_TOPE, chat_id)
     resultado = GlobexPricingEngine.calcular_pedido(productos, peso_total)
     estado["resultado_calculo"] = resultado
-    borrador.guardar(chat_id, {**datos_pedido, "edicion": None, "paso_a_paso": None}, {"aceptada": True, "error": None,
+    borrador.guardar(chat_id, {**datos_pedido, "edicion": None, "paso_a_paso": None, "compra": None}, {"aceptada": True, "error": None,
                                              "total_usd": resultado["costo_total"],
                                              "lineas": datos_pedido["lineas"], "peso_total_kg": peso_total,
                                              "fecha": ahora().strftime("%Y-%m-%d %H:%M:%S")})
@@ -1828,6 +1866,68 @@ def retomar_cotizacion(chat_id: str, numero, texto: str, estado: Dict):
     return {"edicion": True}, edicion.texto_confirmar_retomar(elegida)
 
 
+_ENTREGA_ESCRITA = (
+    ("recojo", re.compile(r"\b(?:recojo|recoger(?:e|lo)?|lo recojo|en (?:la |su )?oficina)\b")),
+    ("delivery", re.compile(r"\b(?:delivery|domicilio|a mi casa|a mi depa\w*)\b")),
+    ("provincia", re.compile(r"\b(?:a )?provincia\b")),
+)
+
+
+def entrega_escrita(texto: str) -> Optional[str]:
+    """Forma de entrega dicha sin ambigüedad ("lo recojo", "delivery por favor"); None si pregunta o no queda claro."""
+    t = edicion.normalizar(texto)
+    if "?" in texto or "¿" in texto or len(t.split()) > 14:
+        return None
+    dichas = [e for e, patron in _ENTREGA_ESCRITA if patron.search(t)]
+    return dichas[0] if len(dichas) == 1 and not re.search(r"\bno\b", t) else None
+
+
+def avanzar_compra(chat_id: str, estado: Dict):
+    """Siguiente dato para continuar la compra; con la entrega y el nombre, el caso pasa al asesor."""
+    compra = (borrador.leer(chat_id) or {}).get("compra") or {}
+    if not compra.get("entrega"):
+        estado["menu"] = BOTONES_ENTREGA
+        return {"edicion": True}, f"{TEXTO_PREGUNTA_ENTREGA} {TEXTO_COMPRA_ASESOR}"
+    if compra["entrega"] == "provincia":
+        actual = borrador.leer(chat_id)
+        # El mensaje ya dice que es por Shalom, salvo que el cliente prefiera otra
+        envio = {"empresa_transporte": "Shalom", **(actual.get("envio_provincia") or {})}
+        borrador.fijar(chat_id, envio_provincia=envio)
+        estado["flyer_shalom"] = "Shalom"
+        return {"edicion": True}, TEXTO_COMPRA_PROVINCIA
+    nombre = nombre_confirmado(chat_id)
+    if not nombre and not compra.get("pidio_nombre"):
+        borrador.fijar(chat_id, compra={**compra, "pidio_nombre": True})
+        return {"edicion": True}, TEXTO_COMPRA_NOMBRE
+    borrador.fijar(chat_id, compra={**compra, "nombre": bool(nombre)})
+    actualizar_estado_chat(chat_id, nuevo_estado="Listo para Asesor", bot_activo=0)
+    registrar_derivacion(chat_id, "compra")
+    saludo = f"¡Listo, {nombre}!" if nombre else "¡Listo!"
+    return {"derivado": True}, (f"{saludo} Un asesor ya tiene tu cotización y tus datos, y te escribirá por este chat para "
+                                "continuar con tu compra. No necesitas repetir nada. 🙌")
+
+
+def atender_compra(chat_id: str, texto: str, estado: Dict):
+    """Respuestas claras mientras continúa la compra (cómo recibe el pedido y su nombre), sin LLM."""
+    b = borrador.leer(chat_id) or {}
+    compra = b.get("compra")
+    if not compra or b.get("edicion"):
+        return None
+    if not compra.get("entrega"):
+        entrega = entrega_escrita(texto)
+        if not entrega:
+            return None
+        borrador.fijar(chat_id, compra={**compra, "entrega": entrega})
+        return avanzar_compra(chat_id, estado)
+    if compra.get("pidio_nombre") and compra["entrega"] != "provincia":
+        nombre = nombre_confirmado(chat_id) or extraer_nombre(texto)
+        if nombre and not nombre_confirmado(chat_id):
+            guardar_nombre_cliente(chat_id, nombre)
+        if nombre or edicion.es_no(texto):  # si prefiere no darlo, el asesor se lo pide
+            return avanzar_compra(chat_id, estado)
+    return None
+
+
 def ultimo_mensaje_del_bot(chat_id: str) -> str:
     return next((m["texto"] or "" for m in reversed(obtener_mensajes_chat(chat_id))
                  if (m.get("emisor") or "").startswith("bot")), "")
@@ -1952,6 +2052,8 @@ async def atender_opcion(chat_id: str, sender_name: str, opcion: str) -> Optiona
         await derivar_a_asesor(chat_id, sender_name)
         return "derived_to_advisor"
     b = borrador.leer(chat_id) or {}
+    if b.get("compra") and opcion in ("agregar", "modificar"):
+        borrador.fijar(chat_id, compra=None)  # vuelve a su cotización: la compra se retoma cuando la confirme
     if opcion in ("cotizar", "cotizar_otro"):
         # Con una cotización ya emitida, "Cotizar envío" también empieza otra (la anterior queda para retomarla)
         await enviar_formato_cotizar(chat_id, nuevo_pedido=opcion == "cotizar_otro" or borrador.cotizado(b))
@@ -2045,6 +2147,19 @@ def ejecutar_herramienta(
         return {"pide_formato": True}, TEXTO_FORMATO_COTIZAR
     if nombre_funcion == "editar_pedido":
         return editar_pedido(chat_id, args, texto_consolidado, textos_cliente, estado)
+    if nombre_funcion == "registrar_entrega":
+        compra = (borrador.leer(chat_id) or {}).get("compra")
+        if not compra:
+            return {"error": "El cliente no está continuando una compra."}, None
+        entrega = str(args.get("entrega") or "").lower()
+        if entrega and entrega not in ("recojo", "delivery", "provincia"):
+            return {"error": "entrega debe ser 'recojo', 'delivery' o 'provincia'."}, None
+        nombre = extraer_nombre(str(args.get("nombre") or ""))
+        if nombre and all(p in edicion.normalizar(" ".join(textos_cliente)).split()
+                          for p in edicion.normalizar(nombre).split()):
+            guardar_nombre_cliente(chat_id, nombre)
+        borrador.fijar(chat_id, compra={**compra, **({"entrega": entrega} if entrega else {})})
+        return avanzar_compra(chat_id, estado)
     if nombre_funcion == "retomar_cotizacion":
         return retomar_cotizacion(chat_id, args.get("numero"), texto_consolidado, estado)
     if nombre_funcion in ("calcular_cotizacion", "registrar_datos_pedido") and estado.get("resultado_calculo") is None:
@@ -2143,11 +2258,17 @@ def ejecutar_herramienta(
         borrador.guardar(chat_id, {**actual, "envio_provincia": datos})
         # Datos completos: pasa al asesor con el resumen (envío, pedido y pendientes)
         actualizar_estado_chat(chat_id, nuevo_estado="Listo para Asesor", bot_activo=0)
-        registrar_derivacion(chat_id, "provincia", envio_provincia.describir(datos))
+        if actual.get("compra"):  # continuaba su compra: el asesor lo ve con ese motivo
+            borrador.fijar(chat_id, compra={**actual["compra"], "entrega": "provincia"})
+            registrar_derivacion(chat_id, "compra")
+        else:
+            registrar_derivacion(chat_id, "provincia", envio_provincia.describir(datos))
         empresa = datos["empresa_transporte"]
         texto = (f"Tengo los datos del envío a {datos['destino']} 📦. Un asesor coordinará el envío "
                  + ("por Shalom." if envio_provincia.es_shalom(empresa) else f"con {empresa}.")
                  + "\n\n" + texto_derivacion(nombre_confirmado(chat_id)))
+        if actual.get("compra"):  # acaba de escribir el nombre del destinatario: no se le pide otro
+            return {"derivado": True}, texto.replace(" 🙌", "")
         return {"derivado": True}, con_pedido_de_nombre(texto, chat_id)
 
     # CÁLCULO DETERMINISTA COURIER (argumentos validados en código)
@@ -2604,7 +2725,8 @@ async def _procesar_turno(
         tipos_finales: List[str] = []
 
         # Edición de la cotización con una respuesta inequívoca ("Eliminar 3", "Sí", "Cancelar"): sin LLM
-        directa = atender_edicion(chat_id, texto_consolidado, textos_cliente, estado)
+        directa = (atender_compra(chat_id, texto_consolidado, estado)
+                   or atender_edicion(chat_id, texto_consolidado, textos_cliente, estado))
         if directa:
             bot_reply = directa[1]
             medidor.tipo_respuesta = next((t for c, t in _TIPO_POR_RESULTADO.items() if c in directa[0]), "edicion")
@@ -2811,7 +2933,9 @@ async def _procesar_turno(
     if menu is BOTONES_POST_FAQ:
         en_curso = borrador.leer(chat_id)
         if borrador.cotizado(en_curso) and borrador.vigente(en_curso):
-            if en_curso.get("edicion"):
+            if en_curso.get("compra") and not en_curso["compra"].get("entrega"):
+                menu, bot_reply = BOTONES_ENTREGA, f"{bot_reply}\n\n{TEXTO_PREGUNTA_ENTREGA}"
+            elif en_curso.get("edicion"):
                 menu, bot_reply = None, f"{bot_reply}\n\n{TEXTO_SEGUIR_EDITANDO}"
             else:
                 menu = BOTONES_POST_COTIZACION
@@ -3191,7 +3315,7 @@ async def meta_webhook(request: Request, background_tasks: BackgroundTasks):
             buffer_tasks[chat_id] = asyncio.create_task(
                 debounce_mensajes(chat_id, sender_name,
                                   # Un "Sí, retirar" es una respuesta completa: no espera más mensajes
-                                  0 if opcion_elegida in ("edit_si", "edit_no") else
+                                  0 if opcion_elegida in RESPUESTAS_INMEDIATAS else
                                   espera_agrupacion(llegada_buffer.get(chat_id), time.monotonic()))
             )
 

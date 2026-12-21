@@ -25,8 +25,11 @@ MOTIVOS = {
     "restringido": "Mercancía restringida: revisar requisitos antes de cotizar",
     "consulta": "Consulta que requiere revisión del asesor",
     "provincia": "Envío a provincia: coordinar el despacho",
+    "compra": "Quiere continuar con la compra",
     "sin_derivar": "Sin derivación (vista previa del resumen para el asesor)",
 }
+ENTREGAS = {"recojo": "recojo en la oficina de Lima", "delivery": "delivery en Lima (tarifa según la zona)",
+            "provincia": "envío a provincia"}
 ULTIMOS_MENSAJES = 6  # todos los de un chat típico; antes 3 y se perdían hechos del inicio
 
 
@@ -62,6 +65,8 @@ def _necesidad(motivo: Optional[str], producto: str, servicio: str, detalle: str
         return "Saber el estado de su paquete"
     if motivo == "viajero":
         return "Cotizar por la modalidad viajero"
+    if motivo == "compra":
+        return f"Comprar {producto or 'el pedido cotizado'}"
     if motivo == "consulta" and detalle:
         return f"Resolver su consulta sobre {detalle.lower()}"
     if producto:
@@ -119,6 +124,8 @@ def _pendientes(motivo: Optional[str], detalle: str, chat: Dict, cotizacion: Opt
         pendientes.append("Entender la consulta y responder")
     if motivo == "asesor":
         pendientes.insert(0, "Continuar la atención que pidió el cliente")
+    if motivo == "compra":
+        pendientes.append("Acompañar la compra y coordinar la entrega")
     items = (cotizacion or {}).get("items", [])
     extra = []
     if items and _pendiente_dicho(_CANTIDAD_PENDIENTE, mensajes):
@@ -135,7 +142,8 @@ def _pendientes(motivo: Optional[str], detalle: str, chat: Dict, cotizacion: Opt
     if incluido:
         pendientes.append(f"El precio de {', '.join(incluido)} ya incluye el TAX (sin desglose): no sumar otro 7 %")
     if not chat.get("nombre_cliente"):
-        pendientes.append("Nombre del cliente (Globix ya se lo pidió)")
+        pendientes.append("Confirmar el nombre del cliente" if motivo == "compra" else
+                          "Nombre del cliente (Globix ya se lo pidió)")
     return pendientes[:5]
 
 
@@ -261,6 +269,9 @@ def construir_resumen(chat_id: str, motivo: Optional[str], detalle: str = "") ->
         if cambio and intento.get("total_usd"):
             lineas.append(f"*Cotización previa:* total USD {intento['total_usd']:,.2f} (antes de la corrección)")
 
+    entrega = ((borrador or {}).get("compra") or {}).get("entrega")
+    if entrega:
+        lineas.append(f"*Entrega:* {ENTREGAS[entrega]}")
     envio = (borrador or {}).get("envio_provincia")
     if envio:
         lineas.append(f"*Envío a provincia:* {envio_provincia.describir(envio)}")

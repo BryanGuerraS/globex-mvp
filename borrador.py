@@ -145,7 +145,7 @@ def _ids_estables(lineas: List[Dict], anteriores: List[Dict]) -> None:
         usados.add(linea["id"])
 
 
-_CAMPOS_CONVERSACION = ("edicion", "anteriores", "numero", "paso_a_paso", "aviso_tax_free", "desde")
+_CAMPOS_CONVERSACION = ("edicion", "anteriores", "numero", "paso_a_paso", "aviso_tax_free", "desde", "compra")
 MAX_ANTERIORES = 9  # se eligen por número, de un dígito
 
 
@@ -377,6 +377,11 @@ def bloque_para_llm(borrador: Optional[Dict]) -> str:
             dudas = "; ".join(f"{d['campo']} de N.º {ids.index(d['id']) + 1} = {d['valor']:g}"
                               for d in edicion.get("dudas", []) if d["id"] in ids)
             texto += "\n" + modo.format(numeros=numeros, dudas=dudas)
+        if b.get("compra") and not (b["compra"].get("entrega") and b["compra"].get("entrega") != "provincia"
+                                    and b["compra"].get("nombre")):
+            texto += ("\nEl cliente está CONTINUANDO SU COMPRA: se le preguntó cómo recibirá el pedido (recojo en Lima, "
+                      "delivery en Lima o provincia) y su nombre. Cuando lo diga, llama a 'registrar_entrega' "
+                      "(si es a provincia, a 'registrar_envio_provincia'). Si pregunta algo, respóndelo primero.")
         if b.get("paso_a_paso"):
             texto += ("\n\nEl cliente no entendió el formato: guíalo paso a paso. Pide UN solo dato por mensaje, con "
                       "palabras simples, en este orden y saltando lo que ya dio: producto, tienda, cantidad, precio en "

@@ -109,8 +109,13 @@ def pendientes(datos: Optional[Dict]) -> List[str]:
         salida.append(f"Coordinar las condiciones y la tarifa de {empresa} (no aplica la tarifa de Shalom)")
     elif datos.get("destino") and not faltantes(datos):
         salida.append("Coordinar el despacho a la agencia Shalom")
+        if not datos.get("celular"):
+            salida.append(f"Pedir {NOMBRES_CAMPOS['celular']} (Shalom lo exige)")
     return salida
 
 
 def campos_para_llm(datos: Dict) -> Tuple[List[str], bool]:
-    return [NOMBRES_CAMPOS[c] for c in faltantes(datos)], falta_segundo_apellido(datos)
+    faltan = [NOMBRES_CAMPOS[c] for c in faltantes(datos)]
+    if faltan and not datos.get("celular"):  # el flyer de Shalom lo pide; si no lo da, no traba el envío
+        faltan.append(NOMBRES_CAMPOS["celular"])
+    return faltan, falta_segundo_apellido(datos)

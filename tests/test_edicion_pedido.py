@@ -727,3 +727,71 @@ def test_sin_tax_vale_solo_para_el_producto_que_lo_dice(turno, texto):  # noqa: 
     assert "· sin TAX" in registro and "TAX incluido" not in registro
     # 50 + 3.50 + 20 = 73.50; 2 kg -> 18 + 9
     assert main.obtener_chat(chat)["cotizacion_total"] == pytest.approx(100.5)
+
+
+# ---------- Continuar con la compra: pide lo necesario y pasa al asesor (21/12) ----------
+
+def test_continuar_la_compra_pide_entrega_y_nombre_y_deriva(cotizado):
+    chat = "PE.cp1"
+    correr = cotizado(chat)
+    _, env = correr("4")
+    assert _ids_botones(_interactivos(env)[-1]) == ["ent_recojo", "ent_delivery", "ent_provincia"]
+    assert "7270 NW 35th Terrace" in _cuerpos(env)[-1] and main.esta_bot_activo(chat)  # todavía no pasa al asesor
+    _, env = correr("Recojo en Lima")
+    assert _cuerpos(env) == [main.TEXTO_COMPRA_NOMBRE]
+    _, env = correr("Ana Torres")
+    assert _cuerpos(env)[0].startswith("¡Listo, Ana!") and not main.esta_bot_activo(chat)
+    chat_db = main.obtener_chat(chat)
+    resumen = chat_db["resumen_caso"]
+    assert chat_db["motivo_derivacion"] == "compra" and chat_db["nombre_cliente"] == "Ana Torres"
+    for dato in ("*Motivo:* Quiere continuar con la compra", "*Entrega:* recojo en la oficina de Lima", "Ana Torres",
+                 "Camiseta Nike", "total USD 266.45", "Acompañar la compra"):
+        assert dato in resumen
+
+
+def test_continuar_la_compra_con_el_nombre_ya_dicho_no_lo_repite(cotizado):
+    chat = "PE.cp2"
+    correr = cotizado(chat)
+    main.guardar_nombre_cliente(chat, "Luis Ramos")
+    correr("Continuar con la compra")
+    _, env = correr("delivery por favor")
+    assert _cuerpos(env)[0].startswith("¡Listo, Luis!") and not main.esta_bot_activo(chat)
+
+
+def test_continuar_la_compra_a_provincia(cotizado):
+    chat = "PE.cp3"
+    correr = cotizado(chat)
+    correr("4")
+    _, env = correr("Envío a provincia")
+    assert _cuerpos(env) == [main.TEXTO_COMPRA_PROVINCIA] and "Shalom" in _imagenes(env)[0]
+    _, env = correr("María Quispe Mamani, 45678912, 987654321, Arequipa", [_llama("registrar_envio_provincia", {
+        "nombre_destinatario": "María Quispe Mamani", "dni": "45678912", "celular": "987654321", "destino": "Arequipa"})])
+    db = main.obtener_chat(chat)
+    assert "¿me indicas tu nombre" not in _cuerpos(env)[-1] and not main.esta_bot_activo(chat)
+    assert db["motivo_derivacion"] == "compra" and "cel. 987654321" in db["resumen_caso"]
+    assert "*Entrega:* envío a provincia" in db["resumen_caso"] and _imagenes(env) == []
+
+
+def test_pregunta_durante_la_compra_vuelve_a_ofrecer_la_entrega(cotizado):
+    correr = cotizado("PE.cp4")
+    correr("4")
+    _, env = correr("¿cuánto demora?", [_llama("consultar_faq_comercial", {"tema": "plazos_entrega"})])
+    assert _ids_botones(_interactivos(env)[-1])[0] == "ent_recojo"
+    assert main.TEXTO_PREGUNTA_ENTREGA in _cuerpos(env)[-1]
+
+
+def test_volver_a_modificar_durante_la_compra(cotizado):
+    correr = cotizado("PE.cp5", apple=True)
+    correr("4")
+    correr("Eliminar 3")
+    correr("sí")
+    b = borrador.leer("PE.cp5")
+    assert len(b["lineas"]) == 2 and not b["compra"] and main.esta_bot_activo("PE.cp5")
+
+
+@pytest.mark.parametrize("texto, entrega", [
+    ("lo recojo yo", "recojo"), ("delivery", "delivery"), ("a mi casa", "delivery"), ("que me lo lleven a mi domicilio en Surco", "delivery"), ("a provincia", "provincia"),
+    ("¿cuánto cuesta el delivery?", None), ("no quiero delivery", None), ("recojo o delivery, me da igual", None), ("ok", None),
+])
+def test_entrega_escrita(texto, entrega):
+    assert main.entrega_escrita(texto) == entrega
