@@ -61,6 +61,8 @@ def _linea(i: int, item: Dict, bruto: Dict, pesos_catalogo=(), peso_total: Optio
     estado = estado_tax(bruto, tax) if item.get("precio_unitario") is not None else TAX_DESCONOCIDO
     if item.get("tax_free") and item.get("precio_unitario") is not None:
         estado = TAX_FREE
+    if item.get("tax_cero"):  # "sin TAX": la tienda no lo cobra
+        estado = TAX_CERO
     # "TAX confirmado de USD 0" aunque el LLM lo marque como incluido: es un cero confirmado (VCHAT001)
     if estado == TAX_INCLUIDO and tax == 0 and tax_cero_dicho(list(textos)):
         estado = TAX_CERO

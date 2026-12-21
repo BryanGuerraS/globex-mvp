@@ -224,15 +224,42 @@ def validar_cantidad(args: dict, textos_cliente: Iterable[str]) -> Union[int, st
 
 # ---------------- TAX de la tienda ----------------
 
+# "sin TAX" = la tienda no lo cobra: TAX 0 en cualquier tienda (decisión del usuario, 21/12; antes se sumaba el 7 %).
+# El ejemplo del formato lo usa así. "sin incluir el TAX", "sin el TAX" o "antes de TAX" siguen siendo un precio al
+# que le falta el TAX.
+_SIN_TAX_CERO = re.compile(r"\bsin\s+tax(?:es)?\b(?!\s+inclu)")
+_CON_TAX = re.compile(r"\bcon\s+(?:el\s+)?tax(?:es)?\b")
+_OTRO_PRODUCTO = re.compile(r"\n|;|(?:,|\by)\s+(?=(?:un|una|unos|unas|otr[oa]s?|\d+)\s+(?!unidad|kg|kilo|gramo|lb|libra|usd|dolar)[a-z])")
+
+
+def sin_tax_dicho(producto: Optional[str], textos: Iterable[str], unico: bool) -> bool:
+    """El cliente dijo "sin TAX" para ese producto (con varios, en la parte del mensaje que lo nombra)."""
+    texto = _sin_tildes("\n".join(textos).lower())
+    if not unico:
+        tokens = [t.rstrip("s") for t in re.findall(r"[a-zñ]{3,}", _sin_tildes((producto or "").lower()))]
+        partes = [p for p in _OTRO_PRODUCTO.split(texto) if tokens and all(t in p for t in tokens)]
+        if not partes:
+            return False
+        texto = "\n".join(partes)
+    return bool(_SIN_TAX_CERO.search(texto)) and not _CON_TAX.search(texto)
+
 _MENCIONA_TAX = re.compile(r"\b(tax|taxes|impuestos?|sales)\b")
 # El precio ya trae el TAX, o la tienda no lo cobra. Desde el 14/11 (decisión del usuario) comprar en
-# Amazon o eBay ya no basta, y "sin tax" significa que el precio NO lo incluye: se suma el 7 %.
+# Amazon o eBay ya no basta. "sin TAX" es TAX 0 desde el 21/12: ver sin_tax_dicho.
 _SIN_TAX = re.compile(
     r"\binclu\w*\W+(?:\w+\W+){0,5}?(?:tax|taxes|impuestos?)\b"  # "ya incluye USD 3,00 de TAX"
     r"|\b(?:tax|taxes|impuestos?)\W+(?:\w+\W+){0,3}?inclu\w*"
     r"|(?<!cuento )(?<!cuenta )(?<!conto )\bcon\s+(?:el\s+|los\s+)?(?:tax|taxes|impuestos?)\b"
     r"|\bno\s+(?:me\s+)?(?:cobra|cobran|paga|pague|pago|hay|tiene)\s+(?:el\s+)?(?:tax|taxes|impuestos?)\b"
 )
+
+
+_NO_INCLUYE_TAX = re.compile(r"\b(?:sin\s+(?:inclu\w*|contar|considerar)|no\s+inclu\w*)\s+(?:el\s+)?(?:tax|taxes|impuestos?)\b")
+
+
+def _sin_negar_inclusion(texto: str) -> str:
+    """"sin incluir el TAX" y "no incluye TAX" no son "incluye el TAX": se leen como "antes de tax"."""
+    return _NO_INCLUYE_TAX.sub("antes de tax", texto)
 
 
 def validar_tax_tienda(args: dict, textos_cliente: Iterable[str]) -> Union[Optional[float], str]:
@@ -243,7 +270,7 @@ def validar_tax_tienda(args: dict, textos_cliente: Iterable[str]) -> Union[Optio
     con el motivo del rechazo. Lo que diga el LLM tiene que estar en el texto del cliente.
     """
     textos = list(textos_cliente)
-    texto = _sin_tildes(" ".join(textos).lower())
+    texto = _sin_negar_inclusion(_sin_tildes(" ".join(textos).lower()))
     tax = args.get("tax_tienda_usd")
     if tax is not None:
         tax = _a_numero(tax)
@@ -561,6 +588,9 @@ def validar_productos(
         # "Amazon, sin TAX": en una tienda tax free el sistema ya pone 0; no hace falta que lo justifique
         if b.get("sin_tax") is True and es_tienda_tax_free(b.get("tienda"), textos):
             legado["sin_tax"] = None
+        sin_tax = sin_tax_dicho(b.get("producto"), textos, len(brutos) == 1)
+        if sin_tax:
+            legado["sin_tax"] = None
         cantidad = validar_cantidad(legado, textos)
         if isinstance(cantidad, str):
             return f"{etiqueta}: {cantidad}"
@@ -586,7 +616,8 @@ def validar_productos(
             peso = round(peso * cantidad, 4)
         tax = _tax_final(tax, dicho, valor, cantidad, textos, un_producto=len(brutos) == 1)
         tax_free = es_tienda_tax_free(b.get("tienda"), textos) and not (dicho and dicho > 0)
-        if tax_free:
+        tax_cero = sin_tax and not tax_free and not dicho
+        if tax_free or tax_cero:
             tax = 0.0
         # "3 polos, USD 60 en total": el LLM deja la cantidad vacía porque el precio es el total. Se guardan las tres
         # unidades (mismo total) para que al pasar a cuatro no se multiplique el lote entero
@@ -597,7 +628,8 @@ def validar_productos(
         salida.append({"producto": (str(b.get("producto") or "").strip()[:40] or None),
                        "tienda": (str(b.get("tienda") or "").strip()[:30] or None),
                        "precio_unitario": valor, "cantidad": cantidad,
-                       "peso_kg": peso if peso_item is not None else None, "tax": tax, "tax_free": tax_free})
+                       "peso_kg": peso if peso_item is not None else None, "tax": tax, "tax_free": tax_free,
+                       **({"tax_cero": True} if tax_cero else {})})
     if peso_total is None and any(p["peso_kg"] is None for p in salida):
         return "Falta el peso de algún producto."
     return salida, peso_total
@@ -663,6 +695,7 @@ _BASE_SIN_TAX = re.compile(r"\b(?:antes\s+de|sin\s+(?:el\s+)?|no\s+inclu\w*\s+(?
 
 
 def _incluye_tax(texto: str) -> bool:
+    texto = _sin_negar_inclusion(texto)
     return bool(_INCLUYE_TAX.search(texto)) and not _BASE_SIN_TAX.search(texto)
 
 
@@ -750,6 +783,9 @@ def validar_datos_parciales(
                   "tax_tienda_usd": b.get("tax_tienda_usd"), "sin_tax": b.get("sin_tax")}
         if b.get("sin_tax") is True and es_tienda_tax_free(b.get("tienda"), textos):
             legado["sin_tax"] = None
+        sin_tax = sin_tax_dicho(b.get("producto"), textos, len(brutos) == 1)
+        if sin_tax:
+            legado["sin_tax"] = None
         cantidad = validar_cantidad(legado, textos)
         if isinstance(cantidad, str):
             return f"{etiqueta}: {cantidad}"
@@ -777,12 +813,13 @@ def validar_datos_parciales(
         if isinstance(tax, str):
             return f"{etiqueta}: {tax}"
         tax_free = es_tienda_tax_free(b.get("tienda"), textos) and not (isinstance(tax, float) and tax > 0)
-        if tax_free and precio is not None:
+        tax_cero = sin_tax and not tax_free and not tax and precio is not None
+        if (tax_free and precio is not None) or tax_cero:
             tax = 0.0
         salida.append({"producto": (str(b.get("producto") or "").strip()[:40] or None),
                        "tienda": (str(b.get("tienda") or "").strip()[:30] or None),
                        "precio_unitario": precio, "cantidad": cantidad, "peso_kg": peso, "tax": tax,
-                       "tax_free": tax_free})
+                       "tax_free": tax_free, **({"tax_cero": True} if tax_cero else {})})
     return salida, peso_total
 
 

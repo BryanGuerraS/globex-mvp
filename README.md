@@ -159,7 +159,7 @@ Implementado en [`pricing_engine.py`](pricing_engine.py), con aritmética `Decim
 | Trámite (desaduanaje) | USD 9 fijo, una vez por cotización |
 | Costo de envío | Flete + trámite |
 | Precio | Precio unitario × cantidad |
-| TAX de tienda | Amazon y eBay con la dirección de Globex: 0 (*tax free*, se avisa antes de la cotización). Otras tiendas: el monto que indica el cliente; 0 si dice que el precio ya incluye el TAX o que la tienda no lo cobra; si no lo indica, 7 % del precio. En un pedido con varias tiendas, cada producto lleva el TAX de su tienda |
+| TAX de tienda | Amazon y eBay con la dirección de Globex: 0 (*tax free*, se avisa antes de la cotización). Otras tiendas: el monto que indica el cliente; 0 si dice "sin TAX", que el precio ya lo incluye o que la tienda no lo cobra ("sin incluir el TAX" o "antes de TAX" no es cero); si no lo indica, 7 % del precio. En un pedido con varias tiendas, cada producto lleva el TAX de su tienda |
 | Boleta | Suma de precio + TAX de todos los productos (el envío dentro de EE. UU. está fuera de alcance) |
 | Tributos | USD 0 si la boleta es menor a USD 200; desde USD 200, `24 % × boleta` |
 | Total | Boleta + costo de envío + tributos |

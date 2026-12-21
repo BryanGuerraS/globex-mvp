@@ -2710,7 +2710,7 @@
   {
    "id": "TAX-04",
    "categoria": "cotizacion",
-   "descripcion": "Precio sin tax: suma el 7 %",
+   "descripcion": "\"sin tax\": la tienda no lo cobra, TAX 0 (decisión 21/12)",
    "mensajes": [
     "Un parlante de 150 dólares sin tax, pesa 2 kg"
    ],
@@ -2720,11 +2720,9 @@
     ],
     "cotizacion": {
      "valor": 150,
-     "peso": 2
+     "peso": 2,
+     "total": 177.0
     },
-    "contiene": [
-     "estimado 7 %"
-    ],
     "cotiza": true,
     "deriva": false
    }

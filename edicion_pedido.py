@@ -486,7 +486,8 @@ def productos_para_motor(lineas: List[Dict]) -> List[Dict]:
         monto = tax.get("monto_usd") if estado == TAX_CONFIRMADO else (None if estado == TAX_DESCONOCIDO else 0.0)
         salida.append({"producto": l.get("producto"), "tienda": l.get("tienda"),
                        "precio_unitario": l.get("precio_unitario_usd"), "cantidad": l.get("cantidad") or 1,
-                       "peso_kg": l.get("peso_kg"), "tax": monto, "tax_free": estado == TAX_FREE})
+                       "peso_kg": l.get("peso_kg"), "tax": monto, "tax_free": estado == TAX_FREE,
+                       **({"tax_cero": True} if estado == TAX_CERO else {})})
     return salida
 
 

@@ -268,7 +268,7 @@ REGLAS DE DISEÑO CONVERSACIONAL (MOBILE-FIRST):
    Si escribe "USD 100 y 0,3 kg por unidad", los dos valores son por unidad: no preguntes si el precio es por unidad o total. Pregúntalo (una sola vez) solo si no lo dice.
    No preguntes por el TAX de la tienda: si el cliente no lo menciona, el motor usa un 7 % de referencia.
    Pasa siempre la tienda de cada producto si el cliente la dijo: en Amazon y eBay con la dirección de Globex el sistema aplica el tax free (TAX de tienda 0) y lo avisa al cliente; en las demás tiendas usa el TAX que diga el cliente o el 7 %. No pongas sin_tax=true por comprar en Amazon o eBay: lo hace el sistema.
-   Si dice que su precio ya incluye el TAX (o que la tienda no le cobra TAX), pasa sin_tax=true. "Sin tax" significa que el precio NO lo incluye: deja sin_tax vacío. Si dice el monto del TAX en USD, pásalo en tax_tienda_usd. Solo si dice que su monto es el TOTAL con TAX y cuánto es el TAX ("pagué USD 107 en total, de eso 7 de TAX"), pasa precio_unitario_usd = total − TAX (100) y tax_tienda_usd = 7. Si da un precio y aparte el TAX ("una tablet de 400 dólares, el tax fue 28"), el precio es 400 y el TAX 28: no restes.
+   Si dice que su precio ya incluye el TAX (o que la tienda no le cobra TAX), pasa sin_tax=true. "Sin TAX" significa que la tienda no lo cobra (TAX 0): pasa sin_tax=true en ese producto. "Sin incluir el TAX" o "antes de TAX" es un precio al que le falta el TAX: deja sin_tax vacío. Si dice el monto del TAX en USD, pásalo en tax_tienda_usd. Solo si dice que su monto es el TOTAL con TAX y cuánto es el TAX ("pagué USD 107 en total, de eso 7 de TAX"), pasa precio_unitario_usd = total − TAX (100) y tax_tienda_usd = 7. Si da un precio y aparte el TAX ("una tablet de 400 dólares, el tax fue 28"), el precio es 400 y el TAX 28: no restes.
 
 6. ALCANCE (MUY IMPORTANTE):
    Solo atiendes temas de Globex Courier: importaciones de EE. UU. a Perú, cotizaciones, envíos, seguimiento, pagos y el servicio.
@@ -1165,7 +1165,7 @@ def describir_producto(prod: Dict, pesos_catalogo=()) -> str:
     precio = f"USD {prod['precio_unitario']:,.2f}"
     partes.append(f"{prod['cantidad']} × {precio}" if prod.get("cantidad", 1) > 1 else precio)
     if prod.get("tax") == 0:
-        partes.append("TAX incluido")
+        partes.append("tax free" if prod.get("tax_free") else "sin TAX" if prod.get("tax_cero") else "TAX incluido")
     elif prod.get("tax"):
         partes.append(f"TAX USD {prod['tax']:,.2f}")
     if prod.get("peso_kg") is not None:

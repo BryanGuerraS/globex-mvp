@@ -181,6 +181,7 @@ class GlobexPricingEngine:
             "tax_tienda": float(tax),
             "tax_estimado": any(l["p"].get("tax") is None for l in lineas) if uno else None,
             # Amazon/eBay con la dirección de Globex: TAX de la tienda 0 (decisión de Globex, 18/12)
+            "tax_cero": bool(uno and uno["p"].get("tax_cero")),  # el cliente dijo que la tienda no cobra TAX
             "tax_free": bool(uno["p"].get("tax_free")) if uno else any(l["p"].get("tax_free") for l in lineas),
             "boleta": float(boleta),
             "peso_kg": float(peso) if peso_total_kg is None or uno is None else peso_total_kg,
@@ -201,6 +202,7 @@ class GlobexPricingEngine:
                 "tax": float(l["tax"]),
                 "tax_estimado": l["p"].get("tax") is None,
                 "tax_free": bool(l["p"].get("tax_free")),
+                "tax_cero": bool(l["p"].get("tax_cero")),
                 "total": float(l["total"]),
             } for i, l in enumerate(lineas, 1)],
         }
@@ -210,6 +212,8 @@ class GlobexPricingEngine:
         """Aclaración del TAX: estimado 7 %, tax free, incluido, o ninguna si lo indicó el cliente."""
         if calculo.get("tax_free") and len(calculo.get("productos") or []) <= 1:
             return "tax free Amazon/eBay"
+        if calculo.get("tax_cero"):
+            return "sin TAX, según lo que indicaste"
         if calculo.get("tax_estimado", True):
             return "estimado 7 %"
         return "" if calculo.get("tax_tienda") else "incluido en el precio"
@@ -273,6 +277,8 @@ class GlobexPricingEngine:
                   else f"USD {p['valor']:,.2f}")
         if p.get("tax_free"):
             tax = " · tax free"
+        elif p.get("tax_cero"):
+            tax = " · sin TAX"
         elif p["tax_estimado"]:
             tax = f" + TAX USD {p['tax']:,.2f} (estimado 7 %)"
         elif p["tax"]:

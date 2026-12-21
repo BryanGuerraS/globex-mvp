@@ -693,3 +693,37 @@ def test_eliminar_aunque_el_llm_no_lo_marque(cotizado, cambio):
     _, env = correr("al final ya no voy a llevar los audífonos esos", [_llama("editar_pedido", {"cambios": [cambio]})])
     assert _cuerpos(env) == ["¿Retiro Audífonos Sony (1 unidad) y conservo Camiseta Nike?"]
     assert len(_lineas(chat)) == 2  # sin confirmar, no se quita nada
+
+
+@pytest.mark.parametrize("texto, tax", [
+    ("Un parlante de Target de 150 dólares sin TAX, pesa 2 kg", 0.0),
+    ("Un parlante, Target, USD 150, 2 kg, sin tax", 0.0),
+    ("Un parlante de Target de 150 dólares sin incluir el TAX, pesa 2 kg", None),
+    ("Un parlante de Target de 150 dólares antes de TAX, pesa 2 kg", None),
+    ("Un parlante de Target de 150 dólares sin el TAX, pesa 2 kg", None),
+    ("Un parlante de Target, 150 sin tax y 160.5 con tax, pesa 2 kg", None),
+    ("Un parlante de Target de 150 dólares, pesa 2 kg", None),
+])
+def test_sin_tax_es_cero_en_cualquier_tienda(texto, tax):
+    """Decisión del usuario (21/12): "sin TAX" es TAX 0; "sin incluir el TAX" sigue sumando el 7 %."""
+    from validaciones import validar_productos
+    (p,), _ = validar_productos({"productos": [
+        {"producto": "parlante", "tienda": "Target", "precio_unitario_usd": 150, "peso_kg": 2}]}, [texto])
+    assert p["tax"] == tax
+
+
+@pytest.mark.parametrize("texto", [
+    "Camiseta Nike, Target, 1 unidad, USD 50, 1 kg\nTaza azul, Target, 1 unidad, USD 20, 1 kg, sin TAX",
+    "una camiseta nike de Target de 50 dólares, 1 kg y una taza azul de 20 dólares sin tax, 1 kg",
+])
+def test_sin_tax_vale_solo_para_el_producto_que_lo_dice(turno, texto):  # noqa: F811
+    chat = f"PE.st{len(texto)}"
+    _, env = turno(chat, texto, [_llama("calcular_cotizacion", {"productos": [
+        {"producto": "Camiseta Nike", "tienda": "Target", "precio_unitario_usd": 50, "peso_kg": 1},
+        {"producto": "Taza azul", "tienda": "Target", "precio_unitario_usd": 20, "peso_kg": 1, "sin_tax": True}]})])
+    l = _lineas(chat)
+    assert l["Camiseta Nike"]["tax"]["estado"] == "desconocido" and l["Taza azul"]["tax"]["estado"] == "cero_confirmado"
+    registro = " ".join(m["texto"] for m in main.obtener_mensajes_chat(chat) if m["emisor"] == "bot")
+    assert "· sin TAX" in registro and "TAX incluido" not in registro
+    # 50 + 3.50 + 20 = 73.50; 2 kg -> 18 + 9
+    assert main.obtener_chat(chat)["cotizacion_total"] == pytest.approx(100.5)

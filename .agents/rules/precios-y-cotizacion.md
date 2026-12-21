@@ -9,8 +9,9 @@ description: Reglas de cotización de Globex y cómo se verifican.
 Reglas vigentes (validadas por Globex; no cambiarlas sin la confirmación del equipo):
 - Flete USD 9 por kg, mínimo 1 kg facturable, cobro proporcional sobre el mínimo.
 - Trámite / desaduanaje USD 9, una vez por cotización.
-- Precio = unitario × cantidad. Si el cliente da el precio, se asume SIN TAX y se suma el 7 %, salvo que diga
-  que lo incluye o que la tienda no lo cobra. Amazon y eBay (tax free) van con TAX 0.
+- Precio = unitario × cantidad. Si el cliente da el precio, se suma el 7 % de TAX, salvo que diga que lo incluye,
+  que la tienda no lo cobra o "sin TAX" (TAX 0 en cualquier tienda, 21/12). "Sin incluir el TAX" o "antes de TAX"
+  sí suma el 7 %. Amazon y eBay (tax free) van con TAX 0.
 - Tributos: 24 % de producto + TAX si esa suma es mayor o igual a USD 200.
 - Más de USD 2 000 (producto + TAX) se deriva al asesor. Vigencia 24 h.
 - Varios productos: flete sobre el peso total, un solo desaduanaje, tributos sobre la suma.
