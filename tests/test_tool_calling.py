@@ -349,3 +349,25 @@ def test_prompt_pide_los_datos_con_el_formato_sin_ejemplo():
     assert "Laptop Lenovo, USD 650" not in prompt
     assert "Nunca pidas el modelo" in prompt
     assert "modelo exacto" not in prompt
+
+
+def test_herramienta_con_nombre_inventado_se_recupera_sin_error():
+    """21/12: el modelo llamó 'send_faq' (400 tool_use_failed) y el cliente recibía el mensaje de error."""
+    import json
+    import main
+
+    class Error400(Exception):
+        body = {"error": {"code": "tool_use_failed",
+                          "failed_generation": '{"name": "send_faq", "arguments": {"ids": ["G030"], "derivar": false}}'}}
+
+        def __str__(self):
+            return "Error code: 400 - tool_use_failed"
+
+    recuperada = main._llamada_recuperada(Error400())
+    llamada = recuperada.choices[0].message.tool_calls[0]
+    assert llamada.function.name == "enviar_faq"
+    assert json.loads(llamada.function.arguments) == {"ids": ["G030"], "derivar": False}
+
+    class Otro(Error400):
+        body = {"error": {"failed_generation": '{"name": "hackear", "arguments": {}}'}}
+    assert main._llamada_recuperada(Otro()) is None

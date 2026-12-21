@@ -1331,6 +1331,14 @@ def ejecutar_herramienta(
         # Solo falta el peso de un producto (y el catálogo no lo tiene): texto aprobado, sin redactar
         if (len(items) == 1 and datos["pendientes"] == [f"{items[0]['producto'] or 'P1'}: peso en kg"]
                 and not estado.get("ya_pidio_peso") and not _PIDE_PERSONA.search(texto_consolidado.lower())):
+            if "?" in texto_consolidado or "¿" in texto_consolidado:
+                # También preguntó algo ("¿cuánto demora?"): se responde la pregunta y el pedido del peso va al
+                # final del mismo mensaje (antes solo se pedía el peso y la pregunta quedaba sin responder; al
+                # dar el peso, Globix respondía la pregunta y no cotizaba: CAM-14, 21/12)
+                estado["pedir_peso_al_final"] = True
+                return {"registrado": True, "faltan": datos["pendientes"],
+                        "instruccion": "El cliente también hizo una pregunta: respóndela (buscar_faq y "
+                                       "enviar_faq). El pedido del peso se agrega solo al final."}, None
             return {"registrado": True, "pide_peso": True, "faltan": datos["pendientes"]}, TEXTO_PIDE_PESO
         return {"registrado": True, "faltan": datos["pendientes"],
                 "instruccion": "Si ya están todos los datos, llama a calcular_cotizacion. "
@@ -1603,6 +1611,41 @@ def _es_tool_use_failed(error: Exception) -> bool:
     return "tool_use_failed" in str(error)
 
 
+# Nombres en inglés que el modelo a veces inventa para nuestras herramientas (agente de caminos, 18/12 y 21/12:
+# "send_faq" -> 400 tool_use_failed -> mensaje de error al cliente)
+_ALIAS_HERRAMIENTAS = {"send_faq": "enviar_faq", "search_faq": "buscar_faq", "calculate_quote": "calcular_cotizacion",
+                       "escalate_to_advisor": "derivar_a_asesor", "transfer_to_advisor": "derivar_a_asesor"}
+
+
+def _llamada_recuperada(error: Exception):
+    """Si Groq rechazó una llamada a una herramienta con nombre inventado pero argumentos válidos, la respuesta
+    equivalente con la herramienta real (sin volver a llamar al LLM). None si no se puede recuperar."""
+    cuerpo = getattr(error, "body", None)
+    generada = None
+    if isinstance(cuerpo, dict):
+        generada = (cuerpo.get("error") or cuerpo).get("failed_generation")
+    if not generada:
+        m = re.search(r"'failed_generation':\s*'(.*?)'\s*\}", str(error))
+        generada = m.group(1) if m else None
+    try:
+        llamada = json.loads(generada) if generada else None
+    except (TypeError, json.JSONDecodeError):
+        return None
+    if not isinstance(llamada, dict):
+        return None
+    nombres = {t["function"]["name"] for t in TOOLS}
+    nombre = _ALIAS_HERRAMIENTAS.get(llamada.get("name"), llamada.get("name"))
+    argumentos = llamada.get("arguments", llamada.get("parameters", {}))
+    if nombre not in nombres or llamada.get("name") == nombre or not isinstance(argumentos, dict):
+        return None
+    print(f"🔁 [LLM] Herramienta '{llamada.get('name')}' inexistente: se usa {nombre} con los mismos datos")
+    from types import SimpleNamespace
+    llamada_real = SimpleNamespace(id=f"recuperada_{uuid.uuid4().hex[:8]}", type="function",
+                                   function=SimpleNamespace(name=nombre, arguments=json.dumps(argumentos)))
+    return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=None, tool_calls=[llamada_real]))],
+                           usage=None)
+
+
 # Cliente de Groq de quien llama a /api/chat (su key); None = el nuestro
 _cliente_externo: contextvars.ContextVar = contextvars.ContextVar("cliente_externo", default=None)
 # Modelo de ese cliente, si usa otro nombre que el nuestro (Cerebras: "gpt-oss-120b")
@@ -1677,6 +1720,10 @@ async def _llamar_llm(history: List[Dict], intentos: int = 2, tool_choice="auto"
                         if not _es_demasiado_grande(e2):
                             raise
                 raise
+            if _es_tool_use_failed(e):
+                recuperada = _llamada_recuperada(e)
+                if recuperada is not None:
+                    return recuperada, espera_ms
             if intento == intentos - 1 or not _es_tool_use_failed(e):
                 raise
             print(f"🔁 [LLM] Llamada a herramienta mal formada; reintento ({e.__class__.__name__})")
@@ -1965,6 +2012,15 @@ async def _procesar_turno(
         bot_reply = RESPUESTA_ERROR
         medidor.tipo_respuesta = "error"
         history.append({"role": "assistant", "content": bot_reply})
+
+    # Respondió la pregunta del cliente y aún falta el peso: se pide al final con el texto aprobado
+    if (estado.get("pedir_peso_al_final") and not resultado_calculo and bot_reply
+            and bot_reply != RESPUESTA_ERROR and TEXTO_PIDE_PESO not in bot_reply
+            and "pesa" not in bot_reply.lower() and "peso" not in bot_reply.lower() and esta_bot_activo(chat_id)):
+        bot_reply = f"{bot_reply}\n\n{TEXTO_PIDE_PESO}"
+        if estado.get("menu") is BOTONES_POST_FAQ:
+            estado["menu"] = None  # la pregunta del peso reemplaza al "¿Te ayudo con algo más?"
+        medidor.tipo_respuesta = "faq+pide_dato" if medidor.tipo_respuesta == "faq" else medidor.tipo_respuesta
 
     # 🔁 Dos fallos seguidos: en vez de repetir el error, ofrecer opciones y asesor
     if (

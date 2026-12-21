@@ -294,3 +294,17 @@ def test_derivacion_de_un_reclamo_va_sin_emojis(turno):
                         [_respuesta(tool_calls=[_tool_call("d1", "derivar_a_asesor", {"motivo": "reclamo"})])])
     texto = _textos(enviados)[-1]
     assert "asesor" in texto and main.contar_emojis(texto) == 0
+
+
+def test_pregunta_y_falta_el_peso_no_usa_el_atajo():
+    """CAM-14 (21/12): 'tablet de Walmart de USD 300. ¿Cuánto demora?' -> se responde la pregunta y el peso
+    se pide al final, en vez de pedir solo el peso."""
+    import json
+    import main
+    estado = {"pesos_referenciales": [], "candidatos_faq": [], "previas_del_bot": []}
+    texto = "Es para una tablet de Walmart de USD 300. ¿Cuánto demora en llegar?"
+    args = json.dumps({"productos": [{"producto": "tablet", "tienda": "Walmart", "precio_unitario_usd": 300,
+                                      "cantidad": 1}]})
+    resultado, final = main.ejecutar_herramienta("registrar_datos_pedido", args, "PE.prueba-cam14", texto,
+                                                 [texto], estado)
+    assert final is None and estado.get("pedir_peso_al_final")

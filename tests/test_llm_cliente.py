@@ -423,3 +423,14 @@ def test_con_tpm_conocido_espera_sin_probar_y_recibir_429():
     for _ in range(3):
         c.create(model="m", messages=mensajes, max_tokens=300)
     assert k.llamadas == 3 and dormido and 55 <= reloj.t <= 61  # esperó a que saliera la primera del minuto
+
+
+def test_descanso_proactivo_solo_hasta_recuperar_lo_que_falta():
+    """21/12: con 1 414 tokens y una llamada de ~3 300, la key descansaba 49 s (hasta llenarse);
+    a 8 000 por minuto le bastan ~16 s."""
+    reloj = Reloj()
+    k = FalsoConCuota("k", {"x-ratelimit-remaining-tokens": "1414", "x-ratelimit-reset-tokens": "49s"})
+    c = ClienteGroqConRespaldo([("k", k)], reloj=reloj, dormir=lambda s: None, limites={"tpm": 8000})
+    c._ultimo_consumo = 2750
+    c.create(model="m", messages=[{"role": "user", "content": "hola"}])
+    assert 10 <= c._pausado_hasta["k"] <= 20

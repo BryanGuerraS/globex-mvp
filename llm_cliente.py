@@ -207,9 +207,15 @@ class ClienteGroqConRespaldo:
                 self._limites[nombre].setdefault("rpd", cuota["limite_solicitudes"])
             necesita = self._ultimo_consumo * MARGEN_TOKENS
             if "tokens" in cuota and necesita and cuota["tokens"][0] < necesita:
-                self._pausado_hasta[nombre] = max(self._pausado_hasta.get(nombre, 0.0), ahora + cuota["tokens"][1])
+                # Los tokens del minuto se recuperan de a poco (Groq: 8 000/min = 133 por segundo): la key
+                # descansa solo hasta tener lo que hace falta, no hasta llenarse (21/12: descansaba ~50 s)
+                tpm = self._limites.get(nombre, {}).get("tpm")
+                descanso = cuota["tokens"][1]
+                if tpm:
+                    descanso = min(descanso, (necesita - cuota["tokens"][0]) / (tpm / 60))
+                self._pausado_hasta[nombre] = max(self._pausado_hasta.get(nombre, 0.0), ahora + descanso)
                 print(f"🔀 [LLM] Key {nombre}: quedan {cuota['tokens'][0]:.0f} tokens; descansa "
-                      f"{cuota['tokens'][1]:.0f} s antes de agotarse")
+                      f"{descanso:.0f} s antes de agotarse")
             if "solicitudes" in cuota and cuota["solicitudes"][0] < 1:
                 self._pausado_hasta[nombre] = max(self._pausado_hasta.get(nombre, 0.0),
                                                   ahora + cuota["solicitudes"][1])
@@ -233,6 +239,9 @@ class ClienteGroqConRespaldo:
             return float("inf")
         restantes, medido_en, _ = medida
         gastado_despues = sum(n for t, n in self._gasto[nombre] if t > medido_en)
+        tpm = self._limites.get(nombre, {}).get("tpm")
+        if tpm:  # se recupera de a poco desde que se midió
+            restantes = min(tpm, restantes + (ahora - medido_en) * tpm / 60)
         return restantes - gastado_despues
 
     def limite_rpm(self, nombre) -> Optional[int]:
@@ -294,7 +303,10 @@ class ClienteGroqConRespaldo:
             espera = max(espera, recientes[len(recientes) - rpm] + 60 - ahora)
         medida = self._cuota.get(nombre)
         if medida and ahora < medida[2] and self.capacidad(nombre, ahora) < necesita:
-            espera = max(espera, medida[2] - ahora)  # lo informó el proveedor: hasta su reinicio
+            falta = necesita - self.capacidad(nombre, ahora)
+            # lo informó el proveedor: hasta que se recupere lo que falta (o hasta su reinicio si no se sabe)
+            espera = max(espera, min(medida[2] - ahora, falta / (lim["tpm"] / 60)) if lim.get("tpm")
+                         else medida[2] - ahora)
         elif lim.get("tpm") and not (medida and ahora < medida[2]):
             if necesita > lim["tpm"]:
                 return float("inf")
