@@ -84,7 +84,7 @@ _PIDE_PESO = re.compile(r"cu[aá]nto pesa|\bpeso (?:aproximado|en kg)|\bel peso\
 _PIDE_PRECIO = re.compile(r"cu[aá]nto (?:cuesta|cost[oó]|vale)|\bel precio\b.*\?|precio en usd.*\?")
 _DA_PESO = re.compile(r"\d\s*(?:kg|kilo|kilos|kilogramos|lb|libras)\b|\bkilo y medio\b|\bmedio kilo\b")
 # El cliente sabe qué hacer si el mensaje le pide un dato o lo invita a seguir ("indícame…", "con gusto lo cotizo")
-_INVITA = re.compile(r"\b(?:indicame|indiques|indica|enviarme|escribirme|envia(?:me)?|compart(?:e|eme)|dime|cuentame|escribe(?:me)?|"
+_INVITA = re.compile(r"\b(?:para (?:coordinar|el envio)[^.]* necesito|indicame|indiques|indica|enviarme|escribirme|envia(?:me)?|compart(?:e|eme)|dime|cuentame|escribe(?:me)?|"
                      r"con gusto (?:lo cotizo|te ayudo)|te ayudo|avisame|avisanos|si necesitas|cuando tengas|"
                      r"estoy (?:aqui|para ayudarte))\b")
 _NO_SABE = re.compile(r"\bno (?:lo )?(?:se|sabria|tengo idea|conozco)\b|\bni idea\b")

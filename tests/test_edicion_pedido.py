@@ -82,6 +82,7 @@ def test_si_y_no_solo_cuando_son_la_respuesta_completa(texto, si, no):
 @pytest.mark.parametrize("texto, orden", [
     ("elimíname el 3", ("eliminar", [2])), ("quita la camiseta", ("eliminar", [0])), ("Eliminar 3 y 1", ("eliminar", [2, 0])),
     ("quiero modificar el 1", ("modificar", [0])), ("modificar", ("modificar", [])), ("eliminar 9", ("eliminar", None)),
+    ("ya no quiero la camiseta", ("eliminar", [0])), ("ya no quiero", None), ("no quiero pagar tanto", None),
     ("quitar audífonos", None), ("eliminar 2 camisetas", None), ("cambia la camiseta a 5", None),  # los ve el LLM
 ])
 def test_ordenes_directas(texto, orden):
@@ -681,3 +682,14 @@ def test_llamada_de_edicion_fuera_del_esquema_se_aprovecha(cotizado):
     correr = cotizado("PE.rv18")
     _, env = correr("ya no quiero los sony", [_llama("editar_pedido", json.loads(llamada.arguments))])
     assert _cuerpos(env) == ["¿Retiro Audífonos Sony (1 unidad) y conservo Camiseta Nike?"]
+
+
+@pytest.mark.parametrize("cambio", [
+    {"producto": "Audífonos Sony"}, {"numero": 2}, {"numero": 2, "cantidad": 0}, {"producto_nro": 2, "accion": "eliminar"},
+])
+def test_eliminar_aunque_el_llm_no_lo_marque(cotizado, cambio):
+    chat = f"PE.rv19{len(str(cambio))}"
+    correr = cotizado(chat)
+    _, env = correr("al final ya no voy a llevar los audífonos esos", [_llama("editar_pedido", {"cambios": [cambio]})])
+    assert _cuerpos(env) == ["¿Retiro Audífonos Sony (1 unidad) y conservo Camiseta Nike?"]
+    assert len(_lineas(chat)) == 2  # sin confirmar, no se quita nada

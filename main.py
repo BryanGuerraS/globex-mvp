@@ -1611,6 +1611,13 @@ def _normalizar_cambio(c) -> Dict:
     if isinstance(salida.get("producto"), int):  # puso el N.º en el lugar del nombre
         salida.setdefault("numero", salida.pop("producto"))
         salida.pop("producto", None)
+    if "numero" not in salida:  # producto_nro, producto_numero...
+        clave = next((k for k, v in salida.items() if re.search(r"n[uú]m|nro", k) and isinstance(v, int)), None)
+        if clave:
+            salida["numero"] = salida.pop(clave)
+    if salida.get("cantidad") == 0:
+        salida.pop("cantidad")
+        salida["accion"] = "eliminar"
     if isinstance(salida.get("numero"), str) and salida["numero"].strip().isdigit():
         salida["numero"] = int(salida["numero"])
     otros = [k for k in salida if k not in _CAMPOS_CAMBIO]
@@ -1645,6 +1652,10 @@ def editar_pedido(chat_id: str, args: Dict, texto: str, textos: List[str], estad
         numero = c.get("numero")
         if numero is None and len(base) == 1:
             numero = 1  # un solo producto: no hay duda de cuál es (COR-01: Groq rechazaba la llamada sin número)
+        if numero is None:
+            numero = edicion.numero_por_nombre(c.get("producto"), base)
+            if numero:
+                c.pop("producto")  # era para decir cuál, no un nombre nuevo
         if not isinstance(numero, int) or not 1 <= numero <= len(base):
             return {"error": f"'numero' debe ser el N.º del producto en el pedido vigente (1 a {len(base)})."}, None
         original = base[numero - 1]
@@ -1653,7 +1664,8 @@ def editar_pedido(chat_id: str, args: Dict, texto: str, textos: List[str], estad
         elegido = original["id"] in (e.get("ids") or []) and len(set(iguales) & set(e.get("ids") or [])) == 1
         dijo_numero = re.search(rf"(?:^|\b(?:n[°º.]?|n[uú]mero|producto|el|la)\s*){numero}(?![\d.,]*\d)\b", texto.lower())
         ambiguo = len(iguales) > 1 and not elegido and not dijo_numero
-        borra = str(c.get("accion") or "").lower().startswith("elim")
+        borra = str(c.get("accion") or "").lower().startswith("elim") or (
+            edicion.quiere_quitar(texto) and not any(c.get(k) for k in _CAMPOS_CAMBIO - {"numero", "accion", "producto"}))
         actual = next((l for l in propuesta if l["id"] == original["id"]), original)
         c = edicion.solo_lo_que_cambia(actual, c, texto)
         validado = {} if borra else validar_cambio_pedido(c, recientes)

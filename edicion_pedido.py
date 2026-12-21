@@ -37,7 +37,7 @@ _NOMBRES_OPCION = {
 }
 _VERBOS = {
     "modificar": r"(?:modific(?:ar|a|o)|cambi(?:ar|a|o)|correg(?:ir)|corrige|edit(?:ar|a))(?:me)?",
-    "eliminar": r"(?:elimin(?:ar|a|o)|quit(?:ar|a|o)|retir(?:ar|a|o)|borr(?:ar|a|o)|sac(?:ar|a))(?:me)?",
+    "eliminar": r"(?:elimin(?:ar|a|o)|quit(?:ar|a|o)|retir(?:ar|a|o)|borr(?:ar|a|o)|sac(?:ar|a))(?:me)?|(?:ya )?no quiero",
 }
 _CORTESIA = re.compile(r"^(?:por favor|quiero|quisiera|deseo|me gustaria|puedes|podrias|ok|ya|entonces|la opcion|"
                        r"opcion)\s+|\s+(?:por favor|porfa|gracias)$")
@@ -135,6 +135,19 @@ def _coincide(nombre: str, producto: Optional[str]) -> bool:
     return bool(pedidas) and pedidas <= tiene
 
 
+_QUIERE_QUITAR = re.compile(r"\b(?:ya no|no quiero|elimin\w*|quit\w*|retir\w*|borr\w*|sac[aoe]\w*|sin (?:el|la|los|las))\b")
+
+
+def quiere_quitar(texto: str) -> bool:
+    return bool(_QUIERE_QUITAR.search(normalizar(texto)))
+
+
+def numero_por_nombre(nombre, lineas: List[Dict]) -> Optional[int]:
+    """N.º del único producto del pedido que corresponde a ese nombre."""
+    iguales = [i for i, l in enumerate(lineas, 1) if _coincide(normalizar(str(nombre or "")), l.get("producto"))]
+    return iguales[0] if len(iguales) == 1 else None
+
+
 def instruccion(texto: str, lineas: List[Dict]) -> Optional[Tuple[str, Optional[List[int]]]]:
     """('modificar'|'eliminar', posiciones) si la orden es inequívoca; None si trae datos (lo ve el LLM).
 
@@ -147,6 +160,8 @@ def instruccion(texto: str, lineas: List[Dict]) -> Optional[Tuple[str, Optional[
             continue
         resto = (m.group(1) or "").strip()
         palabras = [p for p in resto.split() if p not in _RELLENO]
+        if not palabras and "no quiero" in t:
+            return None  # "ya no quiero", sin decir qué: lo conversa el LLM
         if not palabras:
             return accion, []
         if palabras in (["todo"], ["todos"], ["todas"]):
