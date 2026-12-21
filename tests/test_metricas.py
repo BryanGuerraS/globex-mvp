@@ -88,7 +88,7 @@ def test_turno_de_cotizacion_registra_tokens_costo_y_herramienta(turno):
     (herr,) = json.loads(fila["herramientas"])
     assert herr["nombre"] == "calcular_cotizacion"
     assert json.loads(herr["argumentos"])["valor_producto_usd"] == 650
-    assert herr["resultado"] == {"cotizacion_emitida": True}
+    assert herr["resultado"] ["cotizacion_emitida"] is True
 
 
 def test_varias_llamadas_al_llm_se_suman(turno):

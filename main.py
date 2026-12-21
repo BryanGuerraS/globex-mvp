@@ -1453,7 +1453,10 @@ def emitir_cotizacion(chat_id: str, productos: List[Dict], peso_total: Optional[
     estado["producto"] = (nombres[0] if len(productos) == 1 else
                           f"{len(productos)} productos: {', '.join(nombres)}"[:60]) if nombres else None
     estado["peso_estimado"] = peso_de_catalogo
-    return {"cotizacion_emitida": True}, respuesta
+    # `pedido`: lo que se cotizó de verdad (tras una edición no está en los argumentos del LLM)
+    return {"cotizacion_emitida": True, "pedido": {"peso_total_kg": peso_total, "productos": [
+        {"producto": p["producto"], "precio_unitario_usd": p["precio_unitario"], "cantidad": p["cantidad"],
+         "peso_kg": p["peso_kg"]} for p in productos]}}, respuesta
 
 
 # ✏️ EDICIÓN DE LA COTIZACIÓN (agregar, modificar, eliminar y retomar; textos y reglas en edicion_pedido.py)
@@ -2419,6 +2422,9 @@ async def _procesar_turno(
     opcion = opcion_del_mensaje(chat_id, texto_consolidado)
     if opcion:
         medidor.tipo_respuesta = "derivacion" if opcion == "asesor" else "menu"
+        # Queda en las métricas como lo que hizo: pedir el asesor por el menú es la misma derivación
+        medidor.registrar_herramienta("derivar_a_asesor" if opcion == "asesor" else "opcion_menu",
+                                      json.dumps({"opcion": opcion}), {"opcion": opcion})
         await atender_opcion(chat_id, sender_name, opcion)
         return
 

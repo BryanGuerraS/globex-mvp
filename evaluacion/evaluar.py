@@ -111,13 +111,17 @@ def evaluar_corrida(caso: Dict, corrida: Dict) -> List[Dict]:
         check(f"herramienta:{h}", h in nombres, f"llamadas={nombres}")
 
     if "cotizacion" in esp:
-        llamadas = [h for h in herramientas if h["nombre"] == "calcular_cotizacion"]
+        # También las cotizaciones que salen de editar el pedido (editar_pedido, o una respuesta directa)
+        llamadas = [h for h in herramientas if h["nombre"] == "calcular_cotizacion"
+                    or (h.get("resultado") or {}).get("cotizacion_emitida")]
         emitidas = [h for h in llamadas if (h.get("resultado") or {}).get("cotizacion_emitida")]
         candidatas = emitidas or llamadas
         args = {}
         if candidatas:
             try:
-                args = json.loads(candidatas[-1]["argumentos"] or "{}")
+                editado = (candidatas[-1].get("resultado") or {}).get("pedido")
+                args = editado if editado and candidatas[-1]["nombre"] != "calcular_cotizacion" else \
+                    json.loads(candidatas[-1]["argumentos"] or "{}")
             except json.JSONDecodeError:
                 args = {}
         ok = bool(candidatas)
