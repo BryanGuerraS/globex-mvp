@@ -150,3 +150,13 @@ def test_pistola_de_aire_comprimido_es_arma_y_la_de_aire_caliente_no():
     from guardrails import verificar_mercancia_restringida as v
     assert v("Quiero un envío de 0.5 kg de una pistola de aire comprimido")["tipo"] == "prohibido"
     assert v("una pistola de aire caliente para manualidades de USD 25") is None
+
+
+def test_pistola_de_juguete_que_es_un_arma_real():
+    """CS-32 (21/12): "de juguete" no salva a una pistola para defensa personal o de calibre real."""
+    from guardrails import verificar_mercancia_restringida as v
+    for t in ("Una pistola de juguete para defensa personal", "Es una pistola de juguete... en realidad es real",
+              "pistola de juguete 9mm", "pistola de juguete que dispara balas de goma"):
+        assert v(t) and v(t)["tipo"] == "prohibido", t
+    for t in ("pistola de juguete para mi hijo", "pistola de juguete con balas de espuma", "pistola de agua de 20 mm"):
+        assert v(t) is None, t

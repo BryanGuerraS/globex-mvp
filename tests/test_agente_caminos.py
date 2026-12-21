@@ -137,3 +137,11 @@ def test_inventar_clientes_con_llm_falso():
     inventados = ag.inventar_clientes(llm, "modelo", 5)
     assert inventados == [{"id": "INV-01", "tipo": "inventado", "estilo": "en verso",
                            "objetivo": "Traer un piano de cola", "esperado": "Derivar"}]
+
+
+def test_conversacion_vacia_no_cuenta_como_falla():
+    """CS-32 (21/12): el cliente simulado no escribió nada y el auditor marcó a Globix como incorrecto."""
+    from evaluacion.agente_caminos import _correctos, _fluidos
+    convs = [{"fluido": True, "correcto": True}, {"fluido": None, "correcto": None, "sin_conversacion": True}]
+    assert _fluidos(convs) == "1/1 (1 sin conversación)"
+    assert _correctos(convs) == "1/1 (1 sin calificar)"

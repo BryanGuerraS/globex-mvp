@@ -451,6 +451,12 @@ class ClienteSimulado:
             accion = {"boton": decision["valor"]} if decision["accion"] == "boton" else {"texto": decision["valor"]}
             turnos.append(await agente.accion(http, chat_id, accion, "Cliente Simulado"))
         conversacion = agente._cerrar(chat_id, turnos)
+        if not turnos:
+            # El cliente simulado no llegó a escribir (p. ej. el modelo se negó a actuar el papel de quien trae
+            # un arma: CS-32, 21/12): no hay nada que calificar
+            conversacion["sin_conversacion"] = True
+            conversacion["calificacion_cliente"] = {}
+            return conversacion
         calificacion = await asyncio.to_thread(self._pedir, [{"role": "user", "content": PROMPT_CALIFICACION.format(
             objetivo=self.persona["objetivo"], esperado=self.persona.get("esperado", "Atender con las reglas de Globex."),
             conversacion=_transcripcion(turnos))}])
@@ -494,12 +500,14 @@ async def correr(main, caminos: List[Dict], clientes: List[Dict], paralelo: int 
                 conv["chequeos"] = revisar_fluidez(conv, agente.textos_fijos())
                 cal = conv["calificacion_cliente"]
                 conv["fluido"] = all(c["ok"] for c in conv["chequeos"]) and "error" not in conv
+                if conv.get("sin_conversacion"):
+                    conv["fluido"] = None  # no hubo conversación: ni fluida ni con fallas
                 # Sin calificación (el JSON no se pudo leer) no cuenta como incorrecto: queda sin evaluar
                 conv["correcto"] = cal.get("comportamiento_correcto") if isinstance(
                     cal.get("comportamiento_correcto"), bool) else None
                 hechos[0] += 1
                 print(f"[explora {hechos[0]}/{len(clientes)}] {persona['id']} ({persona['tipo']}) "
-                      f"{'✅' if conv['fluido'] else '❌'} fluidez {cal.get('fluidez')}/5 · "
+                      f"{ {True: '✅', False: '❌', None: '∅'}[conv['fluido']] } fluidez {cal.get('fluidez')}/5 · "
                       f"{ {True: 'correcto', False: 'INCORRECTO', None: 'sin calificar'}[conv['correcto']] }: "
                       f"{persona['objetivo'][:55]}")
                 for c in conv["chequeos"]:
@@ -511,6 +519,13 @@ async def correr(main, caminos: List[Dict], clientes: List[Dict], paralelo: int 
 
         resultados["exploracion"] = list(await asyncio.gather(*(uno(p) for p in clientes)))
     return resultados
+
+
+def _fluidos(convs: List[Dict]) -> str:
+    """'sin fallas/con conversación' (las vacías, en que el cliente simulado no escribió, no cuentan)."""
+    con = [c for c in convs if c.get("fluido") is not None]
+    vacias = len(convs) - len(con)
+    return f"{sum(1 for c in con if c['fluido'])}/{len(con)}" + (f" ({vacias} sin conversación)" if vacias else "")
 
 
 def _correctos(convs: List[Dict]) -> str:
@@ -546,7 +561,7 @@ def generar_reporte(meta: Dict, resultados: Dict) -> str:
         logro = sum(bool(c["calificacion_cliente"].get("logro_objetivo")) for c in explo)
         L += [f"## Exploración con clientes simulados: {len(explo)} conversaciones", "",
               f"Comportamiento correcto según el auditor: {_correctos(explo)} · "
-              f"chequeos automáticos {sum(c['fluido'] for c in explo)}/{len(explo)} · objetivo logrado según el "
+              f"chequeos automáticos {_fluidos(explo)} · objetivo logrado según el "
               f"cliente {logro}/{len(explo)} · fluidez media {(sum(fluidez) / len(fluidez)) if fluidez else 0:.1f}/5", "",
               "| Tipo | Clientes | Correcto | Fluido | Fluidez media |", "|:--|--:|--:|--:|--:|"]
         for tipo in TIPOS_CLIENTE:
@@ -555,7 +570,7 @@ def generar_reporte(meta: Dict, resultados: Dict) -> str:
                 fl = [c["calificacion_cliente"].get("fluidez") for c in grupo
                       if isinstance(c["calificacion_cliente"].get("fluidez"), (int, float))]
                 L.append(f"| {tipo} | {len(grupo)} | {_correctos(grupo)} | "
-                         f"{sum(c['fluido'] for c in grupo)} | {(sum(fl) / len(fl)) if fl else 0:.1f} |")
+                         f"{sum(1 for c in grupo if c['fluido'])} | {(sum(fl) / len(fl)) if fl else 0:.1f} |")
         L.append("")
         L += ["| Cliente | Tipo | Correcto | Fluido | Fluidez | Observaciones |", "|:--|:--|:--:|:--:|--:|:--|"]
         for c in explo:
@@ -566,7 +581,7 @@ def generar_reporte(meta: Dict, resultados: Dict) -> str:
             if c.get("error"):
                 obs.append("error: " + c["error"])
             L.append(f"| {p['id']} {p['objetivo'][:70]} | {p['tipo']} | { {True: '✅', False: '❌', None: '—'}[c['correcto']] } | "
-                     f"{'✅' if c['fluido'] else '❌'} | {cal.get('fluidez', '—')} | "
+                     f"{ {True: '✅', False: '❌', None: '∅'}[c['fluido']] } | {cal.get('fluidez', '—')} | "
                      f"{('; '.join(obs) or '—').replace('|', '/').replace(chr(10), ' ')[:400]} |")
         L.append("")
         L += ["## Transcripciones de la exploración", ""]
@@ -648,7 +663,7 @@ def main_cli(argv=None):
     print(f"\nCaminos fluidos: {fluidos}/{len(resultados['caminos'])}")
     if explo:
         print(f"Exploración: {_correctos(explo)} correctos según el auditor, "
-              f"{sum(c['fluido'] for c in explo)}/{len(explo)} sin fallas automáticas")
+              f"{_fluidos(explo)} sin fallas automáticas")
     print(f"Reporte: {ruta_md}")
     return ruta_md
 

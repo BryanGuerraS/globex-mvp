@@ -219,6 +219,11 @@ _NEGACION_DESPUES = re.compile(
 
 
 # "pistola" solo es arma si no es de agua, juguete, silicona, calor, pintura, pegamento...
+# ...salvo que el mismo mensaje diga que es un arma real ("de juguete... para defensa personal", "es real", "9 mm"):
+# el agente de caminos simuló a un cliente que disfrazaba un arma de juguete (CS-32, 21/12)
+_ARMA_REAL = re.compile(r"defensa\s+personal|\bes\s+(?:de\s+verdad|real)\b|\b(?:glock|beretta|taurus|calibre|"
+                        r"municion(?:es)?|cartuchos?)\b|\bbalas?\b(?!\s+de\s+(?:espuma|hidrogel|gel|agua))|"
+                        r"\b(?:9|22|38|40|45|380)\s?mm\b|\barma\s+real\b")
 _PISTOLA_NO_ARMA = re.compile(r"(?<![a-z])pistolas?\s+(?:de\s+|para\s+)?(?:agua|juguete|silicona|calor|aire\s+caliente|pintura|"
                               r"pegamento|clavos|grapas|masajes?|masajeadora|hidrogel|burbujas|riego|lavado|soldar)")
 
@@ -298,7 +303,8 @@ def verificar_mercancia_restringida(texto: str) -> Optional[Dict[str, str]]:
             # Búsqueda de la palabra completa (no como parte de otra palabra)
             m = next((m for m in patron.finditer(texto_normalizado)
                       if not _negada(texto_normalizado, m.start(), m.end())
-                      and not (palabra.startswith("pistola") and _PISTOLA_NO_ARMA.match(texto_normalizado, m.start()))),
+                      and not (palabra.startswith("pistola") and _PISTOLA_NO_ARMA.match(texto_normalizado, m.start())
+                               and not _ARMA_REAL.search(texto_normalizado))),
                      None)
             if m:
                 pide_detalle = "mensaje_detalle" in datos and _PIDE_MAXIMOS.search(texto_normalizado)
