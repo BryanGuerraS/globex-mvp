@@ -70,6 +70,25 @@ def test_opcion_por_numero_o_nombre(texto, opcion):
     assert ed.opcion_escrita(texto, orden, acepta_numero=True) == opcion
 
 
+@pytest.mark.parametrize("texto, si, no", [
+    ("si", 1, 0), ("siii", 1, 0), ("ya", 1, 0), ("sí, claro", 1, 0), ("ok retíralo", 1, 0), ("Sí, se mantiene", 1, 0),
+    ("ok elimina el 2", 0, 0), ("sí pero cambia el precio", 0, 0), ("no", 0, 1), ("nooo", 0, 1), ("no lo retires", 0, 1),
+    ("no entiendo", 0, 0), ("ya no", 0, 0), ("es de Amazon", 0, 0),
+])
+def test_si_y_no_solo_cuando_son_la_respuesta_completa(texto, si, no):
+    assert (ed.es_si(texto), ed.es_no(texto)) == (bool(si), bool(no))
+
+
+@pytest.mark.parametrize("texto, orden", [
+    ("elimíname el 3", ("eliminar", [2])), ("quita la camiseta", ("eliminar", [0])), ("Eliminar 3 y 1", ("eliminar", [2, 0])),
+    ("quiero modificar el 1", ("modificar", [0])), ("modificar", ("modificar", [])), ("eliminar 9", ("eliminar", None)),
+    ("quitar audífonos", None), ("eliminar 2 camisetas", None), ("cambia la camiseta a 5", None),  # los ve el LLM
+])
+def test_ordenes_directas(texto, orden):
+    lineas = [{"id": f"P{i}", "producto": p} for i, p in enumerate(("Camiseta Nike", "Audífonos Sony", "Audífonos Apple"), 1)]
+    assert ed.instruccion(texto, lineas) == orden
+
+
 def test_un_numero_solo_es_opcion_si_acaba_de_ver_el_menu(cotizado):
     correr = cotizado("PE.ed3")
     assert main.opcion_del_mensaje("PE.ed3", "2") == "modificar"

@@ -24,36 +24,42 @@ from pricing_engine import GlobexPricingEngine
 # ---------------------------------------------------------------- Lectura de lo que escribe el cliente
 _NOMBRES_OPCION = {
     "agregar": ("agregar mas productos", "agregar productos", "agregar mas", "agregar producto", "agregar",
-                "agregar otro producto", "agregar otro", "agregar un producto", "anadir productos",
+                "agrega mas productos", "agregar otro producto", "agregar otro", "agregar un producto", "anadir productos",
                 "anadir mas productos"),
     "modificar": ("modificar o eliminar productos", "modificar o eliminar", "modificar o eliminar producto",
                   "modificar eliminar"),
     "cotizar_otro": ("nueva cotizacion", "una nueva cotizacion", "cotizar otro", "cotizar otro producto",
                      "otra cotizacion", "hacer otra cotizacion", "iniciar otra cotizacion"),
     "continuar_compra": ("continuar con la compra", "continuar la compra", "continuar compra",
-                         "seguir con la compra"),
+                         "seguir con la compra", "continuar", "comprar", "quiero comprar"),
     "asesor": ("hablar con un asesor", "hablar con asesor", "hablar con el asesor", "asesor", "un asesor"),
 }
 _VERBOS = {
-    "modificar": r"modific(?:ar|a|o)|cambi(?:ar|a|o)|correg(?:ir)|corrige|edit(?:ar|a)",
-    "eliminar": r"elimin(?:ar|a|o)|quit(?:ar|a|o)|retir(?:ar|a|o)|borr(?:ar|a|o)|sac(?:ar|a)",
+    "modificar": r"(?:modific(?:ar|a|o)|cambi(?:ar|a|o)|correg(?:ir)|corrige|edit(?:ar|a))(?:me)?",
+    "eliminar": r"(?:elimin(?:ar|a|o)|quit(?:ar|a|o)|retir(?:ar|a|o)|borr(?:ar|a|o)|sac(?:ar|a))(?:me)?",
 }
 _CORTESIA = re.compile(r"^(?:por favor|quiero|quisiera|deseo|me gustaria|puedes|podrias|ok|ya|entonces|la opcion|"
                        r"opcion)\s+|\s+(?:por favor|porfa|gracias)$")
 _RELLENO = {"el", "la", "los", "las", "un", "una", "producto", "productos", "numero", "numeros", "nro", "n", "y",
             "e", "de", "del", "item", "items", "mi", "mis", "ese", "esa"}
-_SI = re.compile(r"^(?:si|sip|claro|ok|okay|dale|confirmo|correcto|de acuerdo|asi es|exacto|perfecto|listo|"
-                 r"retiralos?|retiralas?|retomala|sigue igual|se mantienen?)(?:\s+\w+){0,3}$")
-_NO = re.compile(r"^(?:no|nop|negativo)(?:\s+(?:gracias|conservar?|conservalos?|cambio|por favor|lo retires?|"
-                 r"los retires?|ya cambio|es otro))?$")
+# Solo afirmaciones completas: "ok, elimina el 2" o "sí, pero cambia el precio" traen otra orden y no confirman nada
+_PALABRAS_SI = {"si", "sip", "claro", "ok", "okay", "oka", "dale", "ya", "confirmo", "correcto", "acuerdo", "exacto",
+                "perfecto", "listo", "bueno", "asi", "es", "de", "por", "favor", "porfa", "gracias", "retiralo",
+                "retiralos", "retirala", "retiralas", "retirar", "retomar", "retomala", "se", "mantiene", "mantienen",
+                "sigue", "siguen", "igual", "todo", "confirmar", "que", "pues", "lo", "mismo", "el"}
+_NUCLEO_SI = {"si", "sip", "claro", "ok", "okay", "oka", "dale", "ya", "confirmo", "correcto", "acuerdo", "exacto",
+              "perfecto", "listo", "bueno", "retiralo", "retiralos", "retirala", "retiralas", "retomala", "mantiene",
+              "mantienen", "igual", "mismo"}
+_NO = re.compile(r"^(?:no|nop|negativo)(?:\s+(?:gracias|quiero|conservar?|conserval[oa]s?|cambio|por favor|porfa|"
+                 r"l[oa]s? (?:retires?|elimines?|quites?|borres?)|ya cambio|es otro|dejarla))?$")
 _CANCELAR = re.compile(r"^(?:cancelar?|cancela|cancelo|cancelalo|mejor no|mejor ya no|dejal[oa] asi|dejal[oa] como "
-                       r"estaba|olvidalo|no cambies nada|ya no quiero cambiar(?: nada)?)(?:\s+(?:el cambio|los cambios|"
+                       r"estaba|dejal[oa]|olvidalo|no cambies nada|ya no quiero cambiar(?: nada)?)(?:\s+(?:el cambio|los cambios|"
                        r"la modificacion|todo|gracias|por favor))?$")
 _NO_ENTIENDE = re.compile(r"^(?:(?:hola|disculpa|perdon)\s+)?(?:no\s+(?:lo\s+|te\s+|le\s+)?entiend[oa]|no\s+entendi|"
                           r"no\s+comprendo|no\s+se\s+como(?:\s+\w+){0,3}|como\s+(?:es|hago|seria|lo\s+hago|lleno)"
                           r"(?:\s+\w+){0,3}|me\s+explicas|explicame)(?:\s+(?:nada|bien|el\s+formato|el\s+ejemplo|"
                           r"eso|como\s+\w+))?$")
-_NO_SABE = re.compile(r"\bno\s+(?:lo\s+)?(?:se|estoy\s+segur[oa]|tengo\s+(?:el|ese)\s+dato|recuerdo)\b")
+_NO_SABE = re.compile(r"\bnose\b|\bni idea\b|\bno\s+(?:lo\s+)?(?:se|estoy\s+segur[oa]|tengo\s+(?:el|ese)\s+dato|recuerdo)\b")
 
 
 def normalizar(texto: Optional[str]) -> str:
@@ -74,6 +80,10 @@ def _sin_cortesia(t: str) -> str:
 def opcion_escrita(texto: str, orden: List[str], acepta_numero: bool) -> Optional[str]:
     """Opción del menú que el cliente escribió por nombre o, si acaba de ver el menú, por número."""
     t = _sin_cortesia(normalizar(texto))
+    t = re.sub(r"^(?:la|el|numero|nro)\s+(?=\w+$)", "", t)
+    if acepta_numero:
+        t = {"uno": "1", "primera": "1", "dos": "2", "segunda": "2", "tres": "3", "tercera": "3", "cuatro": "4",
+             "cuarta": "4", "cinco": "5", "quinta": "5"}.get(t, t)
     m = re.fullmatch(r"(\d)(?:\s+(.+))?", t)
     if m:
         numero, resto = int(m.group(1)), m.group(2)
@@ -83,12 +93,18 @@ def opcion_escrita(texto: str, orden: List[str], acepta_numero: bool) -> Optiona
     return next((k for k, nombres in _NOMBRES_OPCION.items() if t in nombres), None)
 
 
+def _sin_repetidas(texto: str) -> str:
+    """"siii", "nooo" -> "si", "no"."""
+    return re.sub(r"([aeiou])\1+", r"\1", normalizar(texto))
+
+
 def es_si(texto: str) -> bool:
-    return bool(_SI.match(normalizar(texto)))
+    palabras = _sin_repetidas(texto).split()
+    return 1 <= len(palabras) <= 5 and set(palabras) <= _PALABRAS_SI and bool(set(palabras) & _NUCLEO_SI)
 
 
 def es_no(texto: str) -> bool:
-    return bool(_NO.match(normalizar(texto)))
+    return bool(_NO.match(_sin_repetidas(texto)))
 
 
 def es_cancelar(texto: str) -> bool:

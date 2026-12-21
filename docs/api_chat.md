@@ -17,7 +17,7 @@
 ```
 
 - `sesion_id`: 1 a 40 letras, números, `-` o `_`. La misma sesión continúa la conversación (Globix recuerda las últimas 12 h). Usa una nueva para empezar de cero.
-- `mensaje`: hasta 1000 caracteres. Para "tocar" un botón, envía su título tal cual (por ejemplo `Cotizar envío` o `Hablar con asesor`).
+- `mensaje`: hasta 1000 caracteres. Para "tocar" un botón, envía su título tal cual (por ejemplo `Cotizar envío` o `Hablar con un asesor`); tras una cotización también vale el número de la opción.
 
 ## Respuesta
 
@@ -28,8 +28,8 @@
   "tipo_respuesta": "cotizacion",
   "respuestas": [
     {"tipo": "cotizacion", "texto": "📄 Te envío adjunto tu cotización *referencial*.\n\n📦 *COTIZACIÓN ESTIMADA GLOBEX* ...", "opciones": []},
-    {"tipo": "botones", "texto": "Total estimado: *USD 893.92*. ¿Qué deseas hacer ahora? 😊",
-     "opciones": ["Cotizar otro", "Continuar la compra", "Hablar con asesor"]}
+    {"tipo": "lista", "texto": "Total estimado: *USD 893.92*. ¿Qué deseas hacer ahora? 😊\n\n1. Agregar más productos\n...",
+     "opciones": ["Agregar más productos", "Modificar o eliminar", "Nueva cotización", "Continuar con la compra", "Hablar con un asesor"]}
   ]
 }
 ```

@@ -1,6 +1,6 @@
 ---
 trigger: glob
-globs: "main.py, knowledge_base.py, faq_globex.py, guardrails.py, resumen_caso.py, envio_provincia.py, conocimiento/*"
+globs: "main.py, edicion_pedido.py, borrador.py, knowledge_base.py, faq_globex.py, guardrails.py, resumen_caso.py, envio_provincia.py, conocimiento/*"
 description: Textos aprobados de Globix y reglas de la conversación.
 ---
 
@@ -17,3 +17,5 @@ description: Textos aprobados de Globix y reglas de la conversación.
   botones.
 - Cambios en la conversación: agregar o ajustar casos en `evaluacion/casos_desarrollo.json` o caminos en
   `evaluacion/caminos_cliente.json` y correrlos (skill `probar-cambios`).
+- Editar la cotización (`edicion_pedido.py`): el LLM pasa solo lo que cambia (`editar_pedido`) y el código lo aplica;
+  la cotización vigente no cambia hasta que el cliente confirma. Las cinco opciones van siempre en el mismo orden.
