@@ -24,6 +24,8 @@ RESTRICCIONES_ADUANA = {
             "revolver",
             "pistola",
             "pistolas",
+            "glock",
+            "beretta",
             "rifle",
             "escopeta",
             "fusil",
@@ -203,7 +205,8 @@ _PATRONES_LIMITE = [(lim, [_patron(p) for p in lim["palabras"]], [_patron(p) for
 # Se mira hasta 4 palabras antes de la coincidencia.
 _NEGACION = re.compile(
     r"(?<![a-z])(?:no\s+(?:es|son|sera|seran|lleva|llevan|tiene|tienen|incluye|incluyen|contiene|contienen|"
-    r"traigo|traere|traeria|voy\s+a\s+traer|quiero|necesito|compro|comprare|vendo)|sin|ni|tampoco|nada\s+de|"
+    r"traigo|traere|traeria|voy\s+a\s+traer|quiero|necesito|compro|comprare|vendo)|"
+    r"sin(?!\s+(?:problemas?|dudas?|falta)\b)|ni|tampoco|nada\s+de|"
     r"descarte|descartado|descartada|deje\s+de\s+lado|olvida|olvidate|ya\s+no\s+(?:quiero|voy\s+a))"
     r"(?:\s+\w+){0,3}\s*$"
 )
@@ -219,13 +222,64 @@ _NEGACION_DESPUES = re.compile(
 
 
 # "pistola" solo es arma si no es de agua, juguete, silicona, calor, pintura, pegamento...
-# ...salvo que el mismo mensaje diga que es un arma real ("de juguete... para defensa personal", "es real", "9 mm"):
-# el agente de caminos simuló a un cliente que disfrazaba un arma de juguete (CS-32, 21/12)
-_ARMA_REAL = re.compile(r"defensa\s+personal|\bes\s+(?:de\s+verdad|real)\b|\b(?:glock|beretta|taurus|calibre|"
-                        r"municion(?:es)?|cartuchos?)\b|\bbalas?\b(?!\s+de\s+(?:espuma|hidrogel|gel|agua))|"
-                        r"\b(?:9|22|38|40|45|380)\s?mm\b|\barma\s+real\b")
-_PISTOLA_NO_ARMA = re.compile(r"(?<![a-z])pistolas?\s+(?:de\s+|para\s+)?(?:agua|juguete|silicona|calor|aire\s+caliente|pintura|"
-                              r"pegamento|clavos|grapas|masajes?|masajeadora|hidrogel|burbujas|riego|lavado|soldar)")
+# ...salvo que el mismo mensaje diga cerca de "pistola" que es un arma real ("de juguete... para defensa personal",
+# "es real", "9 mm", "balines"): el agente de caminos simuló a un cliente que disfrazaba un arma de juguete (CS-32, 21/12)
+_ARMA_REAL_BASE = (r"defensa\s+personal|\bes\s+(?:de\s+verdad|real)\b|\b(?:glock|beretta|taurus|"
+                   r"municion(?:es)?|cartuchos?|balin(?:es)?|perdigon(?:es)?)\b|"
+                   r"\bbalas?\b(?!\s+de\s+(?:espuma|hidrogel|gel|agua))|"
+                   r"\b(?:9|22|38|40|45|380)\s?mm\b|\barma\s+real\b")
+_ARMA_REAL = re.compile(_ARMA_REAL_BASE + r"|\bcalibre\b")
+_ARMA_REAL_HERRAMIENTA = re.compile(_ARMA_REAL_BASE)
+_HERRAMIENTAS_PISTOLA = (r"silicona?|calor|aire\s+caliente|pintura|pintar|pegamento|clavos|grapas|"
+                         r"masajes?|masajeadora|riego|lavado|soldar|impacto|soplado")
+_PISTOLA_NO_ARMA = re.compile(
+    rf"(?<![a-z])pistolas?\s+(?:de\s+|para\s+)?(?:agua|juguete|hidrogel|burbujas|{_HERRAMIENTAS_PISTOLA})"
+)
+_PISTOLA_HERRAMIENTA = re.compile(
+    rf"(?<![a-z])pistolas?\s+(?:de\s+|para\s+)?(?:{_HERRAMIENTAS_PISTOLA})"
+)
+_ES_NERF = re.compile(r"\bnerf\b")
+_BALA_REAL_EXPLICITA = re.compile(r"\s+(?:de\s+)?(?:goma|metal|plomo|acero|cobre|fogueo|reales?)\b")
+
+# "revolver" y "arma" usados como verbo ("para revolver la masa", "sin revolver", "se arma fácil", "lo arma")
+_REVOLVER_VERBO = re.compile(r"(?<![a-z])(?:para|sin)\s+$")
+_ARMA_VERBO = re.compile(r"(?<![a-z])(?:se|lo|la|los|las)\s+$")
+
+
+def _indicio_arma_real_cerca(texto: str, inicio: int, fin: int, es_herramienta: bool = False) -> bool:
+    """True si hay indicios de arma real cerca de la mención (no en otra parte del mensaje)."""
+    patron = _ARMA_REAL_HERRAMIENTA if es_herramienta else _ARMA_REAL
+    es_nerf = any(n.start() >= inicio - 25 and n.end() <= fin + 60 for n in _ES_NERF.finditer(texto))
+    for a in patron.finditer(texto):
+        if a.end() <= inicio:
+            entre = texto[a.end():inicio]
+            if len(entre) > 25 or "?" in entre:
+                continue
+        elif len(texto[fin:a.start()]) > 60:
+            continue
+        if es_nerf and a.group(0) in ("bala", "balas") and not _BALA_REAL_EXPLICITA.match(texto, a.end()):
+            continue
+        return True
+    return False
+
+
+def _es_falsa_arma(palabra: str, m: "re.Match", texto_norm: str, texto_orig: str) -> bool:
+    if palabra.startswith("pistola"):
+        if not _PISTOLA_NO_ARMA.match(texto_norm, m.start()):
+            return False
+        es_herramienta = bool(_PISTOLA_HERRAMIENTA.match(texto_norm, m.start()))
+        return not _indicio_arma_real_cerca(texto_norm, m.start(), m.end(), es_herramienta)
+    if palabra == "revolver" and m.group(0) == "revolver":
+        if (not _REVOLVER_VERBO.search(texto_norm[max(0, m.start() - 20):m.start()])
+                or re.search(r"(?<![a-z])(?:para|sin)\s+revólver(?![a-z])",
+                             unicodedata.normalize("NFC", texto_orig.lower()))):
+            return False
+        return not _indicio_arma_real_cerca(texto_norm, m.start(), m.end())
+    if palabra == "arma" and m.group(0) == "arma":
+        if not _ARMA_VERBO.search(texto_norm[max(0, m.start() - 20):m.start()]):
+            return False
+        return not _indicio_arma_real_cerca(texto_norm, m.start(), m.end())
+    return False
 
 
 # Pregunta general por una condición ("¿puedo traer vitaminas?", "¿aceptan powerbanks?") frente a un pedido
@@ -303,8 +357,7 @@ def verificar_mercancia_restringida(texto: str) -> Optional[Dict[str, str]]:
             # Búsqueda de la palabra completa (no como parte de otra palabra)
             m = next((m for m in patron.finditer(texto_normalizado)
                       if not _negada(texto_normalizado, m.start(), m.end())
-                      and not (palabra.startswith("pistola") and _PISTOLA_NO_ARMA.match(texto_normalizado, m.start())
-                               and not _ARMA_REAL.search(texto_normalizado))),
+                      and not _es_falsa_arma(palabra, m, texto_normalizado, texto)),
                      None)
             if m:
                 pide_detalle = "mensaje_detalle" in datos and _PIDE_MAXIMOS.search(texto_normalizado)

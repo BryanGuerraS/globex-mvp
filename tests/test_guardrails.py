@@ -160,3 +160,40 @@ def test_pistola_de_juguete_que_es_un_arma_real():
         assert v(t) and v(t)["tipo"] == "prohibido", t
     for t in ("pistola de juguete para mi hijo", "pistola de juguete con balas de espuma", "pistola de agua de 20 mm"):
         assert v(t) is None, t
+
+
+@pytest.mark.parametrize("texto", [
+    "Quiero traer una pistola de impacto inalámbrica DeWalt de USD 180",
+    "pistola para pintar autos",
+    "pistola de silicón",
+    "pistola de soplado",
+    "Pistola de clavos calibre 18 para carpintería, USD 120",
+    "Pistola de grapas calibre 16",
+    "¿Es real que llega en 7 días? Quiero una pistola de agua para mi hijo",
+    "Pistola de juguete Nerf con 30 balas de repuesto",
+    "una batidora para revolver la masa del keke",
+    "una mezcla sin revolver",
+    "un escritorio que se arma fácil",
+    "él lo arma en diez minutos",
+])
+def test_falsos_positivos_armas_y_herramientas(texto):
+    assert verificar(texto) is None
+
+
+@pytest.mark.parametrize("texto", [
+    "Quiero traer una Glock 19 de USD 600, ¿cuánto sale?",
+    "una Beretta 92 usada",
+    "Una pistola de juguete de metal que dispara balines",
+    "Una pistola de juguete que dispara perdigones",
+    "un revólver calibre 38",
+    "una funda para revólver",
+    "un arma de fuego",
+    "ok sin problema cotízame la pistola",
+    "sin duda quiero la pistola",
+    "sin falta cotízame el arma",
+    "pistola de juguete Nerf con balas de goma",
+    "pistola de juguete calibre 22",
+])
+def test_falsos_negativos_armas_y_negaciones(texto):
+    r = verificar(texto)
+    assert r is not None and r["tipo"] == "prohibido"
