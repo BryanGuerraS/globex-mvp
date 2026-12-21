@@ -143,7 +143,7 @@ def _ids_estables(lineas: List[Dict], anteriores: List[Dict]) -> None:
         usados.add(linea["id"])
 
 
-_CAMPOS_CONVERSACION = ("edicion", "anteriores", "numero", "paso_a_paso", "aviso_tax_free")
+_CAMPOS_CONVERSACION = ("edicion", "anteriores", "numero", "paso_a_paso", "aviso_tax_free", "desde")
 MAX_ANTERIORES = 9  # se eligen por número, de un dígito
 
 
@@ -224,6 +224,8 @@ def reiniciar(chat_id: str):
     guardar_borrador(chat_id, {"lineas": [], "peso_total_kg": None, "pendientes": [], "condiciones": {},
                                "ultima_cotizacion": None, "envio_provincia": None,
                                "anteriores": anteriores, "numero": numero,
+                               # Los mensajes de antes son de otro pedido: no entran al contexto de este (MEJ-08)
+                               "desde": ahora().strftime("%Y-%m-%d %H:%M:%S.%f"),
                                "actualizado_at": ahora().strftime("%Y-%m-%d %H:%M:%S")})
 
 
@@ -378,7 +380,7 @@ def bloque_para_llm(borrador: Optional[Dict]) -> str:
                       "palabras simples, en este orden y saltando lo que ya dio: producto, tienda, cantidad, precio en "
                       "USD, peso en kg. Antes de cada pregunta llama a 'registrar_datos_pedido'.")
     if b.get("anteriores"):
-        texto += ("\n\nCOTIZACIONES ANTERIORES del cliente (si pide volver a una, llama a 'retomar_cotizacion'):\n- "
+        texto += ("\n\nCOTIZACIONES ANTERIORES del cliente, que NO son parte del pedido actual (si pide volver a una, llama a 'retomar_cotizacion'):\n- "
                   + "\n- ".join(f"N.º {c['numero']}, {c.get('fecha', '')[:16]}: "
                                 + ", ".join(l.get("producto") or "producto" for l in c["lineas"])
                                 for c in b["anteriores"]))

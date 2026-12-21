@@ -400,7 +400,6 @@ TOOLS = [
                                 "peso_es": {"type": ["string", "null"], "description": "'unidad' o 'total', si lo aclara."},
                                 "tax_usd": {"type": ["number", "null"], "description": "TAX total del producto, en USD (0 si dice que no paga)."},
                             },
-                            "required": ["numero"],
                         },
                     },
                     "peso_total_kg": {"type": ["number", "null"], "description": "Solo si se le preguntó el peso de todo el pedido."},
@@ -625,6 +624,10 @@ def get_or_create_history(chat_id: str) -> List[Dict[str, str]]:
     tienen respuesta: son los del turno actual y llegan consolidados aparte.
     """
     desde = ahora() - timedelta(hours=HORAS_CONTEXTO)
+    # Tras "Nueva cotización", solo lo conversado desde entonces: el LLM sumaba los productos de la anterior
+    nuevo = (borrador.leer(chat_id) or {}).get("desde")
+    if nuevo:
+        desde = max(desde, datetime.strptime(nuevo, "%Y-%m-%d %H:%M:%S.%f"))
     mensajes = obtener_mensajes_recientes(chat_id, desde, MAX_MENSAJES_CONTEXTO)
     while mensajes and mensajes[-1]["emisor"] == "cliente":
         mensajes.pop()
@@ -1603,6 +1606,13 @@ def _normalizar_cambio(c) -> Dict:
     salida = {_ALIAS_CAMBIO.get(k, k): v for k, v in c.items() if v is not None}
     if salida.pop("sin_tax", None) is True:
         salida.setdefault("tax_usd", 0)
+    if salida.pop("eliminar", None) is True:
+        salida["accion"] = "eliminar"
+    if isinstance(salida.get("producto"), int):  # puso el N.º en el lugar del nombre
+        salida.setdefault("numero", salida.pop("producto"))
+        salida.pop("producto", None)
+    if isinstance(salida.get("numero"), str) and salida["numero"].strip().isdigit():
+        salida["numero"] = int(salida["numero"])
     otros = [k for k in salida if k not in _CAMPOS_CAMBIO]
     return {**{k: v for k, v in salida.items() if k in _CAMPOS_CAMBIO}, **({"desconocidos": otros} if otros else {})}
 
@@ -1633,6 +1643,8 @@ def editar_pedido(chat_id: str, args: Dict, texto: str, textos: List[str], estad
             return {"error": f"Campos no válidos: {', '.join(c['desconocidos'])}. Usa solo: "
                              f"{', '.join(sorted(_CAMPOS_CAMBIO))}."}, None
         numero = c.get("numero")
+        if numero is None and len(base) == 1:
+            numero = 1  # un solo producto: no hay duda de cuál es (COR-01: Groq rechazaba la llamada sin número)
         if not isinstance(numero, int) or not 1 <= numero <= len(base):
             return {"error": f"'numero' debe ser el N.º del producto en el pedido vigente (1 a {len(base)})."}, None
         original = base[numero - 1]
@@ -2340,9 +2352,11 @@ def _llamada_recuperada(error: Exception):
     nombres = {t["function"]["name"] for t in TOOLS}
     nombre = _ALIAS_HERRAMIENTAS.get(llamada.get("name"), llamada.get("name"))
     argumentos = llamada.get("arguments", llamada.get("parameters", {}))
-    if nombre not in nombres or llamada.get("name") == nombre or not isinstance(argumentos, dict):
+    # editar_pedido valida cada campo en código: una llamada fuera del esquema se aprovecha igual (MEJ-05, 21/12)
+    if nombre not in nombres or not isinstance(argumentos, dict) or (
+            llamada.get("name") == nombre and nombre != "editar_pedido"):
         return None
-    print(f"🔁 [LLM] Herramienta '{llamada.get('name')}' inexistente: se usa {nombre} con los mismos datos")
+    print(f"🔁 [LLM] Llamada '{llamada.get('name')}' rechazada por Groq: se usa {nombre} con los mismos datos")
     from types import SimpleNamespace
     llamada_real = SimpleNamespace(id=f"recuperada_{uuid.uuid4().hex[:8]}", type="function",
                                    function=SimpleNamespace(name=nombre, arguments=json.dumps(argumentos)))

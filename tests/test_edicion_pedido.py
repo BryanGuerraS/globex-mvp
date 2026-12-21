@@ -649,3 +649,35 @@ def test_no_vuelve_a_preguntar_el_precio_que_ya_dijo_al_agregar(cotizado):
         _llama("calcular_cotizacion", {"productos": [NIKE, SONY, APPLE]}, "t2")])
     assert "precio USD 100 por unidad" in llm.llamadas[1][-1]["content"]
     assert len(_lineas("PE.rv15")) == 3 and [p for p in env if p.get("type") == "image"]
+
+
+def test_un_solo_producto_no_necesita_su_numero(turno):  # noqa: F811
+    turno("PE.rv16", "Laptop Lenovo de 650 dólares, 2.5 kg", [_llama("calcular_cotizacion", {"productos": [
+        {"producto": "Laptop Lenovo", "precio_unitario_usd": 650, "peso_kg": 2.5}]})])
+    turno("PE.rv16", "Perdón, pesa 3 kg", [_llama("editar_pedido", {"cambios": [{"peso_kg": 3}]})])
+    assert _lineas("PE.rv16")["Laptop Lenovo"]["peso_kg"] == 3
+
+
+def test_nueva_cotizacion_no_arrastra_mensajes_de_la_anterior(cotizado):
+    """MEJ-08: el LLM veía los mensajes viejos y sumaba esos productos al pedido nuevo."""
+    correr = cotizado("PE.rv17")
+    correr("Nueva cotización")
+    llm, _ = correr("Un polo de 25 dólares, 0.3 kg", [_llama("calcular_cotizacion", {"productos": [
+        {"producto": "polo", "precio_unitario_usd": 25, "peso_kg": 0.3}]})])
+    vistos = " ".join(str(m["content"]) for m in llm.llamadas[0][1:])
+    assert "Un polo" in vistos and "TAX total USD 20" not in vistos and "Sony" not in vistos
+    assert main.obtener_chat("PE.rv17")["cotizacion_total"] == pytest.approx(44.75)
+
+
+def test_llamada_de_edicion_fuera_del_esquema_se_aprovecha(cotizado):
+    """MEJ-05: Groq rechazó {"producto": 2, "eliminar": true} y el cliente recibía el mensaje de error."""
+    import json
+
+    class Error400(Exception):
+        body = {"error": {"code": "tool_use_failed", "failed_generation": json.dumps(
+            {"name": "editar_pedido", "arguments": {"cambios": [{"producto": 2, "eliminar": True}]}})}}
+    llamada = main._llamada_recuperada(Error400()).choices[0].message.tool_calls[0].function
+    assert llamada.name == "editar_pedido"
+    correr = cotizado("PE.rv18")
+    _, env = correr("ya no quiero los sony", [_llama("editar_pedido", json.loads(llamada.arguments))])
+    assert _cuerpos(env) == ["¿Retiro Audífonos Sony (1 unidad) y conservo Camiseta Nike?"]
