@@ -426,16 +426,31 @@ def test_vaciar_una_cotizacion_retomada_conserva_las_demas(turno):
     _, vacia = turno(chat, "Confirmar", [])
     assert _cuerpos(vacia) == [main.TEXTO_COTIZACION_VACIA]
     assert [c["numero"] for c in borrador.cotizaciones_emitidas(borrador.leer(chat))] == [1, 3]
-    _, historial = turno(chat, main.TEXTO_POR_OPCION["modificar"], [])
-    lista = _cuerpos(historial)[0]
-    assert "Cotización N.º 1" in lista and "Cotización N.º 3" in lista and "Mochila" not in lista
+    assert _ids_botones(_interactivos(vacia)[0]) == ["cotizar", "retomar"]
+    _, historial = turno(chat, "quiero retomar las cotizaciones anteriores", [])
+    assert _cuerpos(historial) == ["¿Cuál de tus cotizaciones quieres retomar?"]
+    assert [i.rsplit("_", 1)[0] for i in _ids_botones(_interactivos(historial)[0])] == ["retomar_1", "retomar_3"]
     _, invalida = turno(chat, "2", [])
-    assert _cuerpos(invalida)[0] == lista
-    _, confirmar = turno(chat, "3", [])
-    assert "Tablet" in _cuerpos(confirmar)[0] and "¿Retomo esta cotización?" in _cuerpos(confirmar)[0]
-    _, cancelar = turno(chat, "No, dejarla", [])
-    assert _ids_botones(_interactivos(cancelar)[0]) == ["cotizar"]
+    assert [i.rsplit("_", 1)[0] for i in _ids_botones(_interactivos(invalida)[0])] == ["retomar_1", "retomar_3"]
     assert not borrador.leer(chat)["lineas"]
+    _, elegida = turno(chat, "3", [])
+    assert _ids_botones(_interactivos(elegida)[0]) == ["modificar", "cotizar_otro", "datos_miami", "asesor"]
+    assert list(_lineas(chat)) == ["Tablet"]
+    assert [c["numero"] for c in borrador.leer(chat)["anteriores"]] == [1]
+
+
+def test_lista_cotizaciones_abrevia_productos_y_permite_cambiar_de_pagina():
+    pedidos = [{"numero": n, "fecha": "2026-12-29 18:09:28", "total_usd": 613.2,
+                "lineas": [{"producto": "iPhone 16", "cantidad": 2, "tienda": "Amazon"},
+                           {"producto": "Audífonos Sony", "cantidad": 2, "tienda": "eBay"}]}
+               for n in range(1, 13)]
+    pedidos[0]["lineas"].append({"producto": "Cámara deportiva con una descripción de muchas palabras"})
+    nuevas, viejas = (ed.filas_cotizaciones(pedidos, p) for p in (0, 1))
+    assert max(len(nuevas), len(viejas)) <= 10
+    assert nuevas[-1]["id"] == "historial_1" and viejas[-1]["id"] == "historial_0"
+    assert nuevas[0]["description"] == "29/12 · 18:09 · USD 613.20\niPhone 16, Audífonos Sony"
+    assert len(viejas[0]["description"]) <= 72 and viejas[0]["description"].endswith("…")
+    assert [f["id"] for f in viejas[:-1] + nuevas[:-1]] == [f"retomar_{n}" for n in range(1, 13)]
 
 
 def test_numero_que_no_existe(cotizado):

@@ -2,7 +2,7 @@ import json
 import os
 from datetime import datetime, timedelta
 import sqlite3
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 # Hora de Perú en todo el sistema: Render y Streamlit Cloud corren en UTC.
@@ -266,6 +266,7 @@ def calcular_tiempo_relativo(dt_str: Optional[str]) -> Dict[str, str]:
 def registrar_mensaje_saliente(
     chat_id: str, emisor: str, texto: str, cotizacion: Optional[Dict] = None,
     *, esperar: Optional[str] = None, pendientes: Optional[Dict] = None, anterior: Optional[str] = None,
+    cambio_borrador: Optional[Tuple[Dict, Dict]] = None,
 ):
     init_db()
     with get_connection() as conn:
@@ -279,6 +280,18 @@ def registrar_mensaje_saliente(
         """,
             (chat_id, emisor, texto, now),
         )
+
+        # El historial y el total se activan juntos al aceptar WhatsApp el mensaje.
+        # Si el cliente ya cambió el pedido durante el envío, conservar ese cambio.
+        if cambio_borrador is not None:
+            previo, nuevo = cambio_borrador
+            fila = cursor.execute("SELECT datos FROM borrador_pedido WHERE chat_id = ?", (chat_id,)).fetchone()
+            if not fila or json.loads(fila["datos"]) != previo:
+                return
+            cursor.execute(
+                "UPDATE borrador_pedido SET datos = ?, actualizado_at = ? WHERE chat_id = ?",
+                (json.dumps(nuevo, ensure_ascii=False), now.strftime("%Y-%m-%d %H:%M:%S"), chat_id),
+            )
 
         # Una respuesta tardía no debe cancelar la secuencia nueva de otro turno.
         if anterior:

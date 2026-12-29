@@ -315,9 +315,8 @@ def _proximo_numero(b: Dict, emitidas: List[Dict]) -> int:
     return max(int(b.get("proximo_numero") or 1), max((c["numero"] for c in emitidas), default=0) + 1)
 
 
-def retomar(chat_id: str, numero: int) -> Optional[Dict]:
-    """Vuelve a una cotización anterior del chat; la actual queda archivada."""
-    actual = obtener_borrador(chat_id) or {}
+def preparar_retorno(actual: Dict, numero: int) -> Optional[Dict]:
+    """Reconstruye la proforma elegida sin modificar la sesión antes de enviar su menú."""
     archivadas = cotizaciones_emitidas(actual)
     elegida = next((c for c in archivadas if c["numero"] == numero), None)
     if not elegida:
@@ -329,7 +328,14 @@ def retomar(chat_id: str, numero: int) -> Optional[Dict]:
              "proximo_numero": _proximo_numero(actual, archivadas),
              "desde": actual.get("desde"), "desde_eliminacion": actual.get("desde_eliminacion"),
              "actualizado_at": ahora().strftime("%Y-%m-%d %H:%M:%S")}
-    guardar_borrador(chat_id, datos)
+    return datos
+
+
+def retomar(chat_id: str, numero: int) -> Optional[Dict]:
+    """Compatibilidad con la confirmación de una solicitud escrita fuera de la lista."""
+    datos = preparar_retorno(obtener_borrador(chat_id) or {}, numero)
+    if datos:
+        guardar_borrador(chat_id, datos)
     return datos
 
 
