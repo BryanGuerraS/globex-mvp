@@ -61,7 +61,7 @@ from guardrails import (
     limite_por_dni_excedido,
     verificar_mercancia_restringida,
 )
-from knowledge_base import KB_GLOBEX, buscar_faq_comercial, buscar_faq_por_tema
+from knowledge_base import KB_GLOBEX, TARIFAS_TRASLADO_SHALOM, buscar_faq_comercial, buscar_faq_por_tema
 from pdf_generator import buscar_ultimo_pdf, generar_pdf_cotizacion, resolver_pdf
 from proforma_imagen import generar_imagen_proforma
 from pricing_engine import GlobexPricingEngine
@@ -960,8 +960,8 @@ async def pasos_flyer(
 
     respaldo = None
     if solicitado:
-        ficha = "direccion_miami" if clave == "direccion_miami" else "cobertura_provincias"
-        respaldo = paso_texto(KB_GLOBEX[ficha]["contenido"])
+        respaldo = paso_texto(KB_GLOBEX["direccion_miami"]["contenido"] if clave == "direccion_miami"
+                              else TARIFAS_TRASLADO_SHALOM)
     try:
         registro = f"[Flyer de Shalom: datos de envío] {leyenda}" if shalom else f"{marca} {leyenda}"
         if es_chat_prueba(chat_id):
@@ -4020,6 +4020,7 @@ async def api_chat(payload: ChatPruebaPayload, x_groq_key: str = Header(None, al
     «Modificar cotización» muestra los artículos numerados. Cada número identifica una línea de la cotización.
     Con varias líneas puedes enviar «Modificar 1 y 2» o «Eliminar 1 y 2». «Cancelar» conserva la cotización.
     «Agregar más productos» muestra un solo ejemplo y permite enviar varios productos, uno por línea.
+    Si el tema comercial no se reconoce, Globix usa la pregunta para distinguir plazos de envío, recojo en Lima y dirección de Miami.
     «Datos del almacén en Miami» indica dónde copiar la dirección de envío y cómo identificar al destinatario con GX.
     Con una cotización activa, el flyer de Miami va seguido de «Ver opciones» con las cuatro acciones de la cotización.
     Al eliminar el último producto aparece «Cotizar envío» y, si hay pedidos anteriores, «Retomar cotización».

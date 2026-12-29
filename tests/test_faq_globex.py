@@ -186,6 +186,40 @@ def test_faq_general_responde_directo_si_no_hay_una_mejor(entorno):  # noqa: F81
     assert "5 días hábiles" in _texto(enviado)
 
 
+@pytest.mark.parametrize("pregunta, esperado", [
+    ("¿Cuánto demora en llegar un paquete de Miami a Lima?", "5 días hábiles"),
+    ("¿Cuál es la dirección de su oficina en Lima?", "Jr. Maracaibo"),
+    ("¿Dónde recojo en Lima mi compra de Miami?", "Jr. Maracaibo"),
+    ("Buenos días, ¿hacen envíos a provincias?", "Empresa de transporte (Shalom"),
+])
+def test_faq_de_respaldo_distingue_plazos_oficina_y_provincias(entorno, pregunta, esperado):
+    # Sin un tema reconocido, la ficha general debe responder a la pregunta
+    # incluso si el modelo no consigue elegir una respuesta más específica.
+    error = RuntimeError("Error code: 400 - tool_use_failed")
+    _, enviado = entorno("PE.respaldo_faq", pregunta, [
+        _respuesta(tool_calls=[_tool_call("k1", "consultar_faq_comercial", {"tema": "envio"})]),
+        error, error,
+    ])
+    assert esperado in _texto(enviado)
+
+
+def test_provincias_sin_flyer_no_repite_la_ficha(entorno, bloquear_meta, monkeypatch):
+    async def sin_imagen(*args):
+        return None
+
+    monkeypatch.setattr(main, "_subir_media_meta", sin_imagen)
+    entorno("PE.provincia_texto", "¿Hacen envíos a provincias?", [
+        _respuesta(tool_calls=[_tool_call("f1", "consultar_faq_comercial", {"tema": "provincias"})]),
+        _respuesta(tool_calls=[_tool_call("f2", "enviar_faq", {"ids": ["KB-cobertura_provincias"]})]),
+    ])
+    textos = [_texto(p) for p in bloquear_meta if p.get("type") in ("text", "interactive")]
+    assert len(textos) == 3
+    assert textos[0] == main.INTRO_PROVINCIAS
+    assert textos[1].startswith("• *Traslado a la agencia*") and textos[1].endswith("(contraentrega).")
+    assert all(precio in textos[1] for precio in ("S/ 12.00", "S/ 20.00", "S/ 30.00"))
+    assert textos[2].startswith(main.TEXTO_COMPRA_PROVINCIA)
+
+
 def test_si_la_eleccion_obligada_falla_envia_la_faq_general(entorno):  # noqa: F811
     """Groq rechaza la elección obligada si el modelo escribe texto (400 tool_use_failed): no sale el error."""
     pregunta = "En una compra enviada a provincia, ¿debo diferenciar lo que pago a la tienda, a Globex y a Shalom?"

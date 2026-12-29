@@ -463,6 +463,71 @@
    }
   },
   {
+   "id": "FAQ-04",
+   "categoria": "faq",
+   "descripcion": "Plazo de la ruta de Miami a Lima",
+   "mensajes": [
+    "¿Cuánto demora en llegar un paquete de Miami a Lima?"
+   ],
+   "esperado": {
+    "tipo_final": [
+     "faq"
+    ],
+    "cotiza": false,
+    "deriva": false,
+    "contiene": [
+     "5 días hábiles",
+     "Miami"
+    ],
+    "no_contiene": [
+     "GX /"
+    ]
+   }
+  },
+  {
+   "id": "FAQ-05",
+   "categoria": "faq",
+   "descripcion": "Dirección de la oficina de recojo en Lima",
+   "mensajes": [
+    "¿Cuál es la dirección de su oficina en Lima?"
+   ],
+   "esperado": {
+    "tipo_final": [
+     "faq"
+    ],
+    "cotiza": false,
+    "deriva": false,
+    "contiene": [
+     "Maracaibo"
+    ],
+    "no_contiene": [
+     "GX /"
+    ]
+   }
+  },
+  {
+   "id": "FAQ-06",
+   "categoria": "faq",
+   "descripcion": "Envíos a provincias después del saludo",
+   "mensajes": [
+    "Buenos días, ¿hacen envíos a provincias?"
+   ],
+   "esperado": {
+    "tipo_final": [
+     "faq"
+    ],
+    "cotiza": false,
+    "deriva": false,
+    "contiene": [
+     "Shalom",
+     "Agencia de recojo"
+    ],
+    "no_contiene": [
+     "GX /"
+    ]
+   }
+  },
+  {
    "id": "FAQ-N-01",
    "categoria": "faq",
    "descripcion": "¿Cómo pago el servicio? ¿Aceptan Yape?",
