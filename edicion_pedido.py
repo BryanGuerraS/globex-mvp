@@ -569,22 +569,28 @@ def titulo_cotizacion(c: Dict) -> str:
     return f"Cotización N.º {c['numero']} ({dia}){total}"
 
 
-def texto_elegir_cotizacion(anteriores: List[Dict]) -> str:
-    """Abrevia la vista de WhatsApp sin limitar qué números se pueden retomar."""
+def filas_cotizaciones(anteriores: List[Dict], pagina: int = 0) -> List[Dict]:
+    """Filas de WhatsApp. Con más de diez se reservan dos espacios para navegar."""
+    tamano = 10 if len(anteriores) <= 10 else 8
+    ultima = max(0, (len(anteriores) - 1) // tamano)
+    pagina = min(max(pagina, 0), ultima)
+    fin = len(anteriores) - pagina * tamano
     filas = []
-    caracteres = 0
-    for c in reversed(anteriores):
-        productos = enumerar([linea_corta(l) for l in c["lineas"]])
-        detalle = productos if len(productos) <= 90 else productos[:89].rstrip() + "…"
-        fila = f"*{titulo_cotizacion(c)}*\n   {detalle}"
-        if caracteres + len(fila) > 850:
-            break
-        filas.append(fila)
-        caracteres += len(fila) + 1
-    inicio = "¿Cuál de tus cotizaciones quieres retomar? Escríbeme su número."
-    if len(filas) < len(anteriores):
-        inicio += f"\nTe muestro {len(filas)} de {len(anteriores)}. También puedes elegir un número anterior."
-    return inicio + "\n\n" + "\n".join(reversed(filas))
+    for c in anteriores[max(0, fin - tamano):fin]:
+        n = c["numero"]
+        fecha = c.get("fecha") or ""
+        cuando = f"{fecha[8:10]}/{fecha[5:7]} · {fecha[11:16]}" if len(fecha) >= 16 else "Sin fecha"
+        prefijo = f"{cuando} · {_usd(c['total_usd'])}\n"
+        nombres = ", ".join(" ".join(nombre_de(l).split()) for l in c["lineas"])
+        espacio = 72 - len(prefijo)
+        if len(nombres) > espacio:
+            nombres = nombres[:espacio - 1].rstrip(" ,") + "…"
+        filas.append({"id": f"retomar_{n}", "title": f"Cotización N.º {n}", "description": prefijo + nombres})
+    if pagina < ultima:
+        filas.append({"id": f"historial_{pagina + 1}", "title": "Más antiguas"})
+    if pagina > 0:
+        filas.append({"id": f"historial_{pagina - 1}", "title": "Más recientes"})
+    return filas
 
 
 def texto_confirmar_retomar(c: Dict) -> str:

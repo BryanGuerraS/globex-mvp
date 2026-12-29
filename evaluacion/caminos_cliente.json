@@ -732,28 +732,27 @@
     },
     {
       "id": "CAM-33",
-      "descripcion": "Vaciar el segundo pedido, cotizar desde el botón y retomar la primera cotización para editarla",
+      "descripcion": "Vaciar el segundo pedido, elegir el primero de la lista y modificarlo sin otra confirmación",
       "acciones": [
-        {"texto": "Audífonos Sony, 1 unidad, Amazon, USD 120 en total, 0,25 kg en total"},
+        {"texto": "iPad Air, 1 unidad, Amazon, USD 360 en total, 0,65 kg en total\nAudífonos Sony, 1 unidad, eBay, USD 120 en total, 0,25 kg en total"},
         {"boton": "Nueva cotización"},
         {"texto": "iPhone 16, 2 unidades, Amazon, USD 1,200 en total"},
         {"texto": "Eliminar 1"},
         {"boton": "✅ Confirmar"},
-        {"boton": "Cotizar envío"},
-        {"texto": "¿Puedo modificar una cotización anterior?"},
-        {"boton": "Sí, retomar"},
+        {"boton": "Retomar cotización"},
+        {"boton": "Cotización N.º 1"},
         {"boton": "Modificar cotización"}
       ],
       "esperado": {
         "cotiza": true,
-        "total_usd": 138.00,
+        "total_usd": 613.20,
         "deriva": false,
         "contiene": [
           "Tu cotización quedó vacía.\n\n¿Qué deseas hacer ahora? 😊",
-          "Cotización N.º 1", "¿Retomo esta cotización?",
-          "1. Audífonos Sony, 1 unidad, Amazon"
+          "¿Cuál de tus cotizaciones quieres retomar?",
+          "1. iPad Air, 1 unidad, Amazon\n2. Audífonos Sony, 1 unidad, eBay"
         ],
-        "no_contiene": ["¿Qué producto deseas cotizar ahora?", "No encuentro una cotización", "Cotización N.º 2"]
+        "no_contiene": ["Escríbeme su número", "¿Retomo esta cotización?", "No encuentro una cotización", "Cotización N.º 2"]
       }
     }
   ]

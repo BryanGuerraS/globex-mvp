@@ -312,7 +312,7 @@ def test_agregar_confirmar_cancelar_eliminar_y_empezar_de_nuevo(turno):
                                            "Trámite USD 9.00", "Tributos USD 0.00"))
 
 
-def test_vaciar_cotizacion_elimina_solo_la_actual_y_deja_un_boton(turno, webhook):
+def test_vaciar_y_retomar_desde_la_lista_sin_reemitir_proforma(turno, webhook, monkeypatch):
     chat = "PE.qa_vaciar"
     cliente, _, enviados = webhook
     turno(chat, MENSAJE_SONY, [])
@@ -323,7 +323,8 @@ def test_vaciar_cotizacion_elimina_solo_la_actual_y_deja_un_boton(turno, webhook
     assert [m["type"] for m in vacia if "type" in m] == ["interactive"]
     mensaje = _interactivos(vacia)[0]["interactive"]
     assert mensaje["body"]["text"] == "Tu cotización quedó vacía.\n\n¿Qué deseas hacer ahora? 😊"
-    assert [b["reply"] for b in mensaje["action"]["buttons"]] == [{"id": "cotizar", "title": "Cotizar envío"}]
+    assert [b["reply"] for b in mensaje["action"]["buttons"]] == [
+        {"id": "cotizar", "title": "Cotizar envío"}, {"id": "retomar", "title": "Retomar cotización"}]
     assert not main.obtener_chat(chat)["cotizacion_total"] and not borrador.leer(chat)["lineas"]
     assert [c["total_usd"] for c in borrador.cotizaciones_emitidas(borrador.leer(chat))] == [138]
     assert main.api_descargar_pdf(chat, numero=1).status_code == 200
@@ -333,19 +334,46 @@ def test_vaciar_cotizacion_elimina_solo_la_actual_y_deja_un_boton(turno, webhook
     assert "Audífonos Sony" in inmediato and "iPhone 16" not in inmediato
     assert not any(main.edicion.pide_retomar(t) for t in ("Quiero una cotización", "Cotización", "¿Qué opciones tengo?"))
 
-    # El botón inicia el formato sin perder el historial ni arrastrar productos.
-    _post_firmado(cliente, _payload(chat, "wamid.qa_vacia", _boton("cotizar", "Cotizar envío")))
-    assert _textos(enviados)[-1] == main.TEXTO_FORMATO_COTIZAR
-    _, confirmar = turno(chat, "¿Puedo modificar una cotización anterior?", [])
-    assert "Cotización N.º 1" in _contenido(confirmar) and "¿Retomo esta cotización?" in _contenido(confirmar)
-    assert "Audífonos Sony" in _contenido(confirmar) and "iPhone 16" not in _contenido(confirmar)
+    anterior = borrador.leer(chat)["anteriores"][0]
+    inicio = len(enviados)
+    _post_firmado(cliente, _payload(chat, "wamid.qa_retomar", _boton("retomar", "Retomar cotización")))
+    lista = _interactivos(enviados[inicio:])[0]["interactive"]
+    assert lista["type"] == "list" and lista["body"]["text"] == "¿Cuál de tus cotizaciones quieres retomar?"
+    assert lista["action"]["button"] == "Ver cotizaciones"
+    filas = lista["action"]["sections"][0]["rows"]
+    fecha = anterior["fecha"]
+    assert len(filas) == 1 and filas[0]["id"].startswith("retomar_1_")
+    assert filas == [{"id": filas[0]["id"], "title": "Cotización N.º 1",
+                      "description": f"{fecha[8:10]}/{fecha[5:7]} · {fecha[11:16]} · USD 138.00\nAudífonos Sony"}]
     assert not borrador.leer(chat)["lineas"]
-    _, recuperada = turno(chat, "Sí, retomar", [])
-    _verificar_total(chat, recuperada, 138)
+    inicio = len(enviados)
+    seleccion = {"type": "interactive", "interactive": {"type": "list_reply", "list_reply": filas[0]}}
+    # Un envío rechazado no cambia el pedido ni el PDF, y la lista sigue disponible para reintentar.
+    async def rechazar(_payload):
+        return False
+
+    with monkeypatch.context() as contexto:
+        contexto.setattr(main, "_post_meta", rechazar)
+        _post_firmado(cliente, _payload(chat, "wamid.qa_rechazo", seleccion))
+    assert not borrador.leer(chat)["lineas"] and not main.obtener_chat(chat)["cotizacion_total"]
+    assert main.api_descargar_pdf(chat).status_code == 404
+    _post_firmado(cliente, _payload(chat, "wamid.qa_elegida", seleccion))
+    respuestas = [m for m in enviados[inicio:] if "type" in m]
+    assert len(respuestas) == 1 and _ids_botones(respuestas[0]) == MENU
+    assert respuestas[0]["interactive"]["body"]["text"] == (
+        "Total estimado: *USD 138.00*\n\n¿Qué deseas hacer ahora? 😊\n\n"
+        "1. Modificar cotización\n2. Nueva cotización\n3. Datos del almacén en Miami\n4. Hablar con un asesor"
+    )
+    assert main.obtener_chat(chat)["cotizacion_total"] == 138
+    assert borrador.leer(chat)["ultima_cotizacion"]["fecha"] == fecha
+    assert main.api_descargar_pdf(chat).path == main.api_descargar_pdf(chat, numero=1).path
+    assert borrador.leer(chat)["ultima_cotizacion"]["archivo_pdf"] == anterior["archivo_pdf"]
     assert not any("iPhone 16, 2 unidades" in m["content"] for m in main.get_or_create_history(chat)
                    if m["role"] == "user")
     _, editar = turno(chat, "Modificar cotización", [])
     assert "Audífonos Sony" in _contenido(editar) and "iPhone 16" not in _contenido(editar)
+    _post_firmado(cliente, _payload(chat, "wamid.qa_lista_vieja", seleccion))
+    assert borrador.leer(chat)["edicion"]["modo"] == "elegir"
     assert [c["total_usd"] for c in borrador.cotizaciones_emitidas(borrador.leer(chat))] == [138]
     turno(chat, "Cancelar", [])
     turno(chat, "Nueva cotización", [])
