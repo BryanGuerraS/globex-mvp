@@ -1,0 +1,5 @@
+/* El componente de la consola administra su propio espacio de trabajo. */
+[data-testid="stHeader"], [data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"] { display: none; }
+[data-testid="stMainBlockContainer"] { padding: 0; max-width: none; }
+[data-testid="stMainBlockContainer"] > div { gap: 0; }
+[data-testid="stMain"] { overflow: hidden; }

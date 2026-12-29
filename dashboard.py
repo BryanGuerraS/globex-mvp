@@ -1,17 +1,13 @@
-"""Consola de asesores de Globex (Streamlit).
-
-Diseño según las guías oficiales de Streamlit (skill developing-with-streamlit):
-tema en .streamlit/config.toml (sin CSS), íconos Material en vez de emojis,
-badges para estados, filtros en la barra lateral y navegación superior.
-
-La bandeja sigue el patrón lista + conversación + detalle de las consolas de
-atención (Intercom, HubSpot): a la izquierda los chats con su tiempo de espera,
-al centro la conversación y a la derecha los datos del lead y las acciones.
-
-En el celular (los asesores responden muchas veces desde el teléfono) se muestra una
-pantalla a la vez: la bandeja y, al abrir un chat, la conversación y el caso en pestañas.
+"""Consola de asesores de Globex. Streamlit aloja la bandeja y el dashboard.
+Los mensajes, proformas, revisiones, estados y métricas siguen usando la API
+de Globex. El acceso clásico conserva las vistas nativas de Streamlit.
 """
 
+from base64 import b64encode
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from time import monotonic
+from urllib.parse import quote
 from datetime import datetime
 import os
 import re
@@ -292,23 +288,30 @@ def logo_segun_tema(horizontal: bool = False) -> str:
 
 
 def pagina_login():
-    st.space("large")
-    _, centro, _ = st.columns([1, 1.2, 1])
-    with centro:
-        with st.container(horizontal_alignment="center"):
-            st.image(logo_segun_tema(), width=180)
-            st.caption("Consola de asesores comerciales", text_alignment="center")
-        with st.form("login", border=True):
-            usuario = st.text_input("Usuario", placeholder="bryan").strip().lower()
-            password = st.text_input("Contraseña", type="password")
-            if st.form_submit_button("Ingresar", type="primary", width="stretch", icon=":material/login:"):
-                if usuario in USUARIOS and USUARIOS[usuario]["password"] == password:
-                    st.session_state.autenticado = True
-                    st.session_state.usuario_actual = USUARIOS[usuario]
-                    st.rerun()
-                else:
-                    st.error("Usuario o contraseña incorrectos.", icon=":material/error:")
-        st.caption("Entorno de pruebas · Capstone UTEC", text_alignment="center")
+    st.html(Path(__file__).parent / ".streamlit" / "ingreso.css")
+    with st.container(key="acceso_globex"):
+        izquierda, derecha = st.columns([1, 1], gap="large", vertical_alignment="center")
+        with izquierda:
+            st.image(LOGO_OSCURO, width=128)
+            st.caption("PLATAFORMA DE ATENCIÓN")
+            st.title("Cada conversación, en buenas manos.")
+            st.write("Acompaña a tus clientes desde su primera consulta hasta el cierre.")
+        with derecha:
+            with st.form("login", border=False):
+                st.subheader("Bienvenido a Globex")
+                st.caption("Ingresa con tu cuenta para atender conversaciones de WhatsApp.")
+                usuario = st.text_input("Usuario", placeholder="Tu usuario").strip().lower()
+                password = st.text_input("Contraseña", type="password")
+                clasica = st.checkbox("Usar vista clásica", value=False)
+                if st.form_submit_button("Ingresar", type="primary", width="stretch", icon=":material/login:"):
+                    if usuario in USUARIOS and USUARIOS[usuario]["password"] == password:
+                        st.session_state.autenticado = True
+                        st.session_state.usuario_actual = {k: USUARIOS[usuario][k] for k in ("rol", "nombre")}
+                        st.session_state.vista = "panel" if USUARIOS[usuario]["rol"] == "admin" else "bandeja"
+                        st.session_state.interfaz_globex = not clasica
+                        st.rerun()
+                    else:
+                        st.error("Usuario o contraseña incorrectos.", icon=":material/error:")
 
 
 def barra_lateral() -> Dict:
@@ -320,10 +323,7 @@ def barra_lateral() -> Dict:
             st.badge("Admin" if usuario["rol"] == "admin" else "Asesor",
                      color="violet" if usuario["rol"] == "admin" else "gray")
         if st.button("Cerrar sesión", icon=":material/logout:", type="tertiary"):
-            st.session_state.autenticado = False
-            st.session_state.usuario_actual = None
-            st.session_state.chat_seleccionado = None
-            st.rerun()
+            cerrar_sesion()
 
         st.subheader("Filtros", icon=":material/filter_list:")
         busqueda = st.text_input("Buscar", placeholder="Nombre o ID", icon=":material/search:")
@@ -364,7 +364,9 @@ def filtrar(chats: List[Dict], f: Dict) -> List[Dict]:
     # Primero los que requieren asesor y llevan más tiempo esperando
     return sorted(
         res,
-        key=lambda c: (c.get("estado") != "Listo para Asesor", -(minutos_desde(c.get("ultimo_mensaje_cliente_at")) or 0)),
+        key=lambda c: (c.get("estado") != "Listo para Asesor",
+                       not (c.get("estado") == "Listo para Asesor" and c.get("motivo_derivacion") == "compra"),
+                       -(minutos_desde(c.get("ultimo_mensaje_cliente_at")) or 0)),
     )
 
 
@@ -495,6 +497,9 @@ def _cambiar_estado(chat_id: str, clave: str):
 
 
 MOTIVOS_CORTOS = {
+    "compra": "Quiere comprar",
+    "consulta": "Consulta para el asesor",
+    "provincia": "Envío a provincia",
     "asesor": "Pidió asesor",
     "tope": "Compra de más de USD 2,000",
     "seguimiento": "Seguimiento de paquete",
@@ -512,7 +517,7 @@ def avisar_casos_nuevos(chats: List[Dict]):
     for chat_id in derivados.keys() - st.session_state.casos_vistos:
         chat = derivados[chat_id]
         motivo = MOTIVOS_CORTOS.get(chat.get("motivo_derivacion"), "Derivado por Globix")
-        st.toast(f"Nuevo caso: {nombre_mostrado(chat)} · {motivo}", icon=":material/notifications_active:")
+        st.toast(f"Nuevo caso · {motivo}", icon=":material/notifications_active:")
     st.session_state.casos_vistos |= set(derivados)
 
 
@@ -531,6 +536,19 @@ def texto_primera_atencion(chat: Dict) -> str:
     quien = "Globix" if chat.get("primera_util_actor") == "bot" else "Asesor"
     tipo = TIPOS_ATENCION.get(chat.get("primera_util_tipo"), chat.get("primera_util_tipo") or "")
     return f"{minutos} min · {quien} ({tipo})"
+
+
+def texto_recordatorio_panel(chat: Dict) -> str:
+    # Texto aprobado 05/11: lo firma el asesor; nombre solo si el cliente lo dio
+    cot = chat.get("cotizacion_total")
+    nombre_cli = chat.get("nombre_cliente")
+    saludo = f"¡Hola, {nombre_cli.split()[0]}! 👋" if nombre_cli else "¡Hola! 👋"
+    monto_txt = f"de USD {cot:,.2f} " if cot else ""
+    return (
+        f"{saludo} Soy {st.session_state.usuario_actual['nombre']}, de Globex. "
+        f"Tu cotización {monto_txt}sigue vigente. "
+        "¿Te ayudo a avanzar con tu compra o tienes alguna duda?"
+    )
 
 
 def panel_detalle(chat: Dict):
@@ -624,23 +642,14 @@ def panel_detalle(chat: Dict):
                 if st.button("Corregir cotización", icon=":material/edit:", width="stretch",
                              help="La cotización de Globix tenía un error: regístralo (no se envía nada al cliente)."):
                     dialogo_corregir(chat)
-                st.download_button("Descargar proforma", data=pdf, file_name=f"Proforma_Globex_{chat['chat_id']}.pdf",
+                st.download_button("Descargar proforma", data=pdf, file_name="Proforma_Globex.pdf",
                                    mime="application/pdf", icon=":material/download:", width="stretch")
             else:
                 st.caption("Proforma PDF no disponible (el servidor se reinició).")
         if st.button("Reportar error de Globix", icon=":material/flag:", width="stretch"):
             dialogo_reportar(chat)
         if st.button("Enviar recordatorio", icon=":material/notifications:", width="stretch"):
-            # Texto aprobado 05/11: lo firma el asesor; nombre solo si el cliente lo dio
-            cot = chat.get("cotizacion_total")
-            nombre_cli = chat.get("nombre_cliente")
-            saludo = f"¡Hola, {nombre_cli.split()[0]}! 👋" if nombre_cli else "¡Hola! 👋"
-            monto_txt = f"de USD {cot:,.2f} " if cot else ""
-            nudge = (
-                f"{saludo} Soy {st.session_state.usuario_actual['nombre']}, de Globex. "
-                f"Tu cotización {monto_txt}sigue vigente. "
-                "¿Te ayudo a avanzar con tu compra o tienes alguna duda?"
-            )
+            nudge = texto_recordatorio_panel(chat)
             if enviar_mensaje(chat["chat_id"], nudge):
                 st.toast("Recordatorio enviado", icon=":material/check_circle:")
                 st.rerun()
@@ -775,7 +784,8 @@ NOMBRES_TIPO = {
     "cotizacion": "Cotización",
     "faq": "Pregunta frecuente",
     "derivacion": "Derivación a asesor",
-    "menu": "Bienvenida",
+    "menu": "Menú u opción",
+    "edicion": "Edición de la cotización",
     "fuera_de_alcance": "Fuera de alcance",
     "libre": "Respuesta libre",
     "pide_dato": "Pide dato para cotizar",
@@ -863,9 +873,7 @@ def pagina_metricas():
     with st.sidebar:
         st.markdown(f"**{st.session_state.usuario_actual['nombre']}**")
         if st.button("Cerrar sesión", icon=":material/logout:", type="tertiary"):
-            st.session_state.autenticado = False
-            st.session_state.usuario_actual = None
-            st.rerun()
+            cerrar_sesion()
 
     with st.container(horizontal=True, vertical_alignment="bottom"):
         st.caption("KPI de primera atención, costo, latencia y comportamiento de Globix.", width="stretch")
@@ -919,13 +927,14 @@ def pagina_metricas():
                 filas = filas.iloc[::-1]
                 filas["timestamp"] = pd.to_datetime(filas["timestamp"], errors="coerce")
                 filas["tipo_respuesta"] = filas["tipo_respuesta"].map(nombre_tipo)
+                filas["chat_id"] = pd.factorize(filas["chat_id"])[0] + 1
                 st.dataframe(
                     filas[["timestamp", "chat_id", "tipo_respuesta", "llamadas_llm", "latencia_total_ms",
                            "tokens_entrada", "tokens_salida", "costo_usd"]],
                     hide_index=True,
                     column_config={
                         "timestamp": st.column_config.DatetimeColumn("Hora", format="DD/MM HH:mm:ss"),
-                        "chat_id": st.column_config.TextColumn("Chat"),
+                        "chat_id": st.column_config.NumberColumn("Chat", format="Chat %d"),
                         "tipo_respuesta": st.column_config.TextColumn("Tipo"),
                         "llamadas_llm": st.column_config.NumberColumn("LLM"),
                         "latencia_total_ms": st.column_config.NumberColumn("Espera (ms)", format="%d"),
@@ -941,17 +950,369 @@ def pagina_metricas():
             confirmar_limpieza()
 
 
-# ---------------------------------------------------------------- Navegación
+
+# -------------------- Interfaz de Globex dentro de Streamlit --------------------
+# La API y las credenciales solo se usan desde Python. El componente recibe
+# datos de presentación y devuelve acciones puntuales de la sesión autenticada.
+UI = Path(__file__).resolve().parent / ".streamlit"
+CONSOLA = st.components.v2.component(
+    "globex_consola", html='<div id="globex"></div>',
+    css=(UI / "consola.css").read_text(encoding="utf-8"),
+    js=(UI / "consola.js").read_text(encoding="utf-8"),
+)
+
+
+@st.cache_data(max_entries=8, show_spinner=False)
+def imagen_local(ruta: str) -> str:
+    formato = "jpeg" if ruta.endswith(".jpg") else "png"
+    return f"data:image/{formato};base64," + b64encode(Path(ruta).read_bytes()).decode("ascii")
+
+
+FLYERS = {
+    "[Flyer: direccion_miami]": ("Almacén de Miami", "flyer_direccion_miami.jpg"),
+    "[Flyer: tarifas_provincia]": ("Traslado a Shalom", "flyer_shalom_tarifas_provincia.jpg"),
+    "[Flyer de Shalom: datos de envío]": ("Datos para el envío", "flyer_shalom_datos_agencia.jpg"),
+}
+
+
+def cerrar_sesion():
+    st.session_state.clear()
+    st.session_state.autenticado = False
+    st.rerun()
+
+
+def conversacion_api(chat_id):
+    """Distinguir un historial vacío de uno que no pudo consultarse."""
+    try:
+        r = api.get(f"{BACKEND_URL}/api/messages/{quote(chat_id, safe='')}")
+        if r.status_code == 200 and isinstance(mensajes := r.json(), list):
+            return mensajes
+    except (httpx.HTTPError, ValueError):
+        pass
+    return None
+
+
+def resumen_historial(mensajes, chat):
+    # La API solo tiene tres estados. Distinguimos la atención humana por la
+    # respuesta de un asesor en la derivación vigente, incluso si ya fue asignada.
+    def fecha(m):
+        return str(m.get("timestamp") or "")
+
+    def cliente(m):
+        return m.get("emisor") == "cliente"
+
+    desde = str(chat.get("derivado_at") or "")
+    humana = any(m.get("emisor") and not cliente(m)
+                 and not m["emisor"].lower().startswith("bot") and fecha(m) >= desde
+                 for m in mensajes)
+    ultimo = mensajes[-1] if mensajes else {}
+    return {
+        "dias": sorted({fecha(m)[:10] for m in mensajes if cliente(m) and _fecha(fecha(m))}),
+        "humana": humana,
+        "pendiente": cliente(ultimo) and chat.get("estado") != "Cerrado",
+        "preview": re.sub(r"\d(?:[\s.-]?\d){7,}", "••••", re.sub(
+            r"^\[Flyer[^]]*\]", "Flyer enviado", ultimo.get("texto") or "")).split("\n")[0][:90],
+    }
+
+
+def preparar_historiales(chats, mem, actual, mensajes, ampliar):
+    """Evita descargar todos los historiales en cada refresco de la bandeja."""
+    ids = {c["chat_id"] for c in chats}
+    for cid in set(mem) - ids:
+        mem.pop(cid)
+    faltan = []
+    for c in chats:
+        cid = c["chat_id"]
+        version = (c.get("updated_at"), c.get("ultimo_mensaje_cliente_at"), c.get("derivado_at"))
+        if cid == actual and mensajes is not None:
+            mem[cid] = (version, resumen_historial(mensajes, c))
+        if cid in mem and mem[cid][0] != version:
+            mem.pop(cid)
+        if cid not in mem and (cid != actual or mensajes is None):
+            faltan.append((c, version))
+    if not ampliar or not faltan:
+        return
+    # Lotes acotados. Solo se conserva el resumen en esta sesión, nunca el
+    # contenido de todos los mensajes ni un caché compartido entre asesores.
+    limite = 80 if BACKEND_URL.startswith("http://127.0.0.1:") else 16
+    lote = faltan[:limite]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for (chat, version), msgs in zip(lote, pool.map(conversacion_api, [c["chat_id"] for c, _ in lote])):
+            if msgs is not None:
+                mem[chat["chat_id"]] = (version, resumen_historial(msgs, chat))
+
+
+def fila_consola(c, mem):
+    cid = c["chat_id"]
+    hist = mem.get(cid, (None, {}))[1]
+    estado = c.get("estado")
+    grupo = {"Atendido por Bot": "bot", "Cerrado": "cerrado"}.get(estado, "espera")
+    if grupo == "espera" and hist.get("humana"):
+        grupo = "humano"
+    return dict(id=cid, nombre=nombre_mostrado(c), estado=estado, grupo=grupo, bot=bool(c.get("bot_activo")),
+                servicio=c.get("servicio") or "Consulta", asesor=c.get("asesor_asignado") or "",
+                total=c.get("cotizacion_total") or 0, hora=c.get("ultimo_mensaje_cliente_at") or "",
+                min=minutos_desde(c.get("ultimo_mensaje_cliente_at")), compra=c.get("motivo_derivacion") == "compra",
+                motivo=MOTIVOS_CORTOS.get(c.get("motivo_derivacion"), ""), **hist)
+
+
+def detalle_consola(c, mensajes):
+    registros = []
+    imagenes = {}
+    for m in mensajes or []:
+        cuerpo, opciones = separar_opciones(m.get("texto") or "")
+        emisor = m.get("emisor") or ""
+        flyer = ""
+        for marca, (nombre, archivo) in FLYERS.items():
+            if cuerpo.startswith(marca):
+                cuerpo = cuerpo[len(marca):].strip()
+                flyer = nombre
+                ruta = os.path.join(ASSETS, "flyers", archivo)
+                if os.path.isfile(ruta):
+                    imagenes[flyer] = imagen_local(ruta)
+                break
+        registros.append(dict(id=m.get("id"), texto=cuerpo, opciones=opciones, emisor=emisor,
+                              fecha=m.get("timestamp"), flyer=flyer))
+    return dict(id=c["chat_id"], resumen=c.get("resumen_caso") or "", tipo=tipo_contacto(c),
+                paso=max(1, min(5, int(c.get("paso_happy_path") or 1))),
+                primera=texto_primera_atencion(c), derivado=c.get("derivado_at"),
+                revision=estado_revision(c["chat_id"]) if c.get("cotizacion_total") else None,
+                historial=registros, imagenes=imagenes, error=mensajes is None)
+
+
+def datos_metricas(horas):
+    """Las cifras proceden de /api/metricas. Solo salen los campos de la gráfica y la tabla."""
+    datos = fetch_metricas(horas)
+    if not datos:
+        return {}
+    nombres, turnos = {}, []
+    for fila in datos.get("ultimos", []):
+        chat = nombres.setdefault(fila.get("chat_id"), len(nombres) + 1)
+        turnos.append({k: fila.get(k) for k in ("timestamp", "llamadas_llm", "tokens_entrada",
+                                                "tokens_salida", "costo_usd", "latencia_total_ms")})
+        turnos[-1].update(chat=chat, tipo=nombre_tipo(fila.get("tipo_respuesta")))
+    resumen = dict(datos.get("resumen") or {})
+    tipos = {}
+    for tipo, n in (resumen.get("tipos_respuesta") or {}).items():
+        etiqueta = nombre_tipo(tipo)
+        tipos[etiqueta] = tipos.get(etiqueta, 0) + n
+    resumen["tipos_respuesta"] = tipos
+    return dict(kpi=datos.get("kpi_atencion") or {}, estricto=datos.get("kpi_atencion_resolutiva") or {},
+                revisiones=datos.get("revisiones") or {}, resumen=resumen, ultimos=turnos[::-1])
+
+
+def atender_evento(e, chats, usuario):
+    """Restringir cada escritura al caso abierto y a los valores de la API."""
+    ss = st.session_state
+    accion, cid = e.get("accion"), e.get("id")
+    if accion == "salir":
+        cerrar_sesion()
+    if usuario["rol"] == "admin":
+        if accion == "metricas":
+            ss.vista = "metricas"
+            st.switch_page(pag_metricas)
+        if accion == "periodo_m" and e.get("valor") in ("0", "1", "24", "168"):
+            ss.horas_metricas = int(e["valor"])
+            return ""
+        if accion == "avanzado":
+            st.switch_page(pag_avanzado)
+    if accion in ("panel", "tabla", "bandeja"):
+        previa = ss.vista
+        ss.vista = accion
+        if previa == "metricas":
+            st.switch_page(pag_bandeja)
+        return ""
+    if accion == "actualizar":
+        return ""
+    if accion == "auto":
+        ss.auto_panel = bool(e.get("valor"))
+        return ""
+    if accion == "movil":
+        ss.vista_movil = bool(e.get("valor"))
+        if ss.vista_movil:
+            ss.chat_seleccionado = None
+        return ""
+    if accion == "volver":
+        ss.chat_seleccionado = None
+        return ""
+    chat = next((c for c in chats if c["chat_id"] == cid), None)
+    if not isinstance(cid, str) or not chat or "/" in cid or cid in (".", ".."):
+        raise ValueError("Ese chat ya no está disponible. Actualiza la bandeja.")
+    if accion == "abrir":
+        ss.chat_seleccionado = cid
+        ss.vista = "bandeja"
+        return ""
+    if ss.chat_seleccionado != cid:
+        raise ValueError("Selecciona de nuevo el caso antes de continuar.")
+    valor = e.get("valor")
+    aviso = "Cambio guardado"
+    if accion == "descargar":
+        r = api.get(f"{BACKEND_URL}/api/download-pdf/{quote(cid, safe='')}")
+        if r.status_code != 200 or not r.content.startswith(b"%PDF"):
+            raise ValueError("La proforma no está disponible en el servidor.")
+        return {"pdf": b64encode(r.content).decode("ascii")}
+    if accion == "mensaje" and isinstance(valor, str) and valor.strip():
+        ok = enviar_mensaje(cid, valor.strip())
+        aviso = "Mensaje enviado"
+    elif accion == "recordatorio":
+        ok = enviar_mensaje(cid, texto_recordatorio_panel(chat))
+        aviso = "Recordatorio enviado"
+    elif accion == "pdf" and chat.get("cotizacion_total"):
+        ok = enviar_proforma_pdf(cid)
+        aviso = "Proforma validada y enviada"
+    elif accion == "estado" and isinstance(valor, str) and valor in ESTADOS:
+        ok = actualizar_estado(cid, valor)
+    elif accion in ("asignar", "tomar"):
+        if accion == "tomar":
+            valor = usuario["nombre"]
+        if valor not in ASESORES and valor != usuario["nombre"]:
+            raise ValueError("Selecciona un asesor del equipo.")
+        body = {"chat_id": cid, "nuevo_estado": chat["estado"], "nuevo_asesor": valor}
+        if accion == "tomar":
+            body.update(nuevo_estado="Listo para Asesor", bot_activo=0)
+        ok = api.post(f"{BACKEND_URL}/api/update-chat-status", json=body).status_code == 200
+    elif accion in ("corregir", "reportar") and valor in CATEGORIAS_ERROR:
+        tipo = REVISION_CORREGIDA if accion == "corregir" else REVISION_ERROR
+        mid = e.get("mensaje") if accion == "reportar" else None
+        if accion == "reportar" and not any(
+            m.get("id") == mid and (m.get("emisor") or "").lower().startswith("bot")
+            for m in fetch_messages(cid)
+        ):
+            raise ValueError("Selecciona un mensaje de Globix de este chat.")
+        ok = registrar_revision(cid, tipo, valor, str(e.get("nota") or "")[:500], mid)
+        aviso = "Revisión guardada"
+    else:
+        raise ValueError("Revisa los datos de la acción.")
+    if not ok:
+        raise ValueError("No se confirmó la operación. Revisa el historial antes de repetirla.")
+    ss.resumenes.pop(cid, None)
+    return aviso
+
+def nueva_accion():
+    evento = st.session_state["globex_ui"].get("evento")
+    if (isinstance(evento, dict) and isinstance(evento.get("uid"), str)
+            and isinstance(evento.get("accion"), str)):
+        st.session_state.pedido_ui = evento
+
+
+@st.fragment(run_every=5)
+def consola_interactiva():
+    ss = st.session_state
+    evento = ss.pop("pedido_ui", None)
+    usuario = ss.usuario_actual
+    ss.setdefault("auto_panel", True)
+    ss.setdefault("vista", "bandeja")
+    ss.setdefault("horas_metricas", 24)
+    ss.setdefault("resumenes", {})
+    ss.setdefault("filas_panel", [])
+    ss.setdefault("instante", 0)
+    ss.setdefault("fallo_api", False)
+    respuesta = None
+    if evento and ss.get("evento_procesado") != evento["uid"]:
+        ss.evento_procesado = evento["uid"]
+        respuesta = {"uid": evento["uid"], "accion": evento["accion"]}
+        try:
+            salida = atender_evento(evento, ss.filas_panel, usuario)
+            if isinstance(salida, dict):
+                respuesta.update(salida)
+            else:
+                respuesta["aviso"] = salida
+        except httpx.HTTPError:
+            respuesta["error"] = "No se pudo confirmar la operación. Actualiza el caso."
+        except (ValueError, TypeError) as exc:
+            respuesta["error"] = str(exc) if isinstance(exc, ValueError) else "Revisa los datos ingresados."
+    cambiar = bool(evento) and evento.get("accion") not in {
+        "abrir", "volver", "descargar", "movil", "panel", "tabla", "bandeja"
+    }
+    consultar = cambiar or not ss.instante or (ss.auto_panel and monotonic() - ss.instante >= 14)
+    if consultar:
+        try:
+            r = api.get(f"{BACKEND_URL}/api/chats")
+            r.raise_for_status()
+            filas = r.json()
+            if not isinstance(filas, list):
+                raise ValueError
+            ss.filas_panel = filtrar(filas, dict(estado="Todos", asesor="Todos", servicio="Todos", busqueda=""))
+            ss.fallo_api = False
+            avisar_casos_nuevos(ss.filas_panel)
+            ss.instante = monotonic()
+            ss.actualizado = ahora().strftime("%H:%M")
+        except (httpx.HTTPError, ValueError):
+            ss.fallo_api = True
+    if ss.vista == "metricas" and usuario["rol"] == "admin" and (consultar or evento or "indicadores" not in ss):
+        ss.indicadores = datos_metricas(ss.horas_metricas)
+    filas = ss.filas_panel
+    if ss.vista == "bandeja" and not ss.vista_movil and not ss.chat_seleccionado and filas:
+        ss.chat_seleccionado = filas[0]["chat_id"]
+    c = next((c for c in filas if c["chat_id"] == ss.chat_seleccionado), None)
+    mensajes = None
+    if c and ss.vista == "bandeja" and (ss.auto_panel or evento or not ss.get("detalle")):
+        mensajes = conversacion_api(c["chat_id"])
+        ss.detalle = detalle_consola(c, mensajes)
+    if not c:
+        ss.chat_seleccionado = None
+        ss.detalle = None
+    ampliar = ss.vista in ("panel", "tabla", "bandeja") and (ss.auto_panel or evento is not None)
+    preparar_historiales(filas, ss.resumenes, ss.chat_seleccionado, mensajes, ampliar)
+    detalle = ss.get("detalle") if c and ss.vista == "bandeja" else None
+    datos = dict(
+        usuario=usuario["nombre"], admin=usuario["rol"] == "admin",
+        logo=imagen_local(LOGO_OSCURO), vista=ss.vista, movil=ss.vista_movil, auto=ss.auto_panel,
+        horas=ss.horas_metricas,
+        indicadores=ss.get("indicadores") if usuario["rol"] == "admin" and ss.vista == "metricas" else None,
+        prueba=BACKEND_URL.startswith(("http://127.0.0.1:", "http://localhost:")),
+        error=ss.fallo_api, resultado=respuesta, actualizado=ss.get("actualizado", ""),
+        hoy=ahora().date().isoformat(), filas=[fila_consola(f, ss.resumenes) for f in filas],
+        seleccion=ss.chat_seleccionado, detalle=detalle, pasos=PASOS_HAPPY_PATH,
+        asesores=ASESORES, categorias=CATEGORIAS_ERROR,
+    )
+    CONSOLA(key="globex_ui", data=datos, on_evento_change=nueva_accion)
+
+
+def pagina_consola():
+    if st.session_state.get("vista") == "metricas":
+        st.session_state.vista = "panel"
+    st.html(UI / "marco.css")
+    consola_interactiva()
+
+
+def pagina_rendimiento():
+    st.session_state.vista = "metricas"
+    st.html(UI / "marco.css")
+    consola_interactiva()
+
 
 if not st.session_state.autenticado:
     pagina_login()
     st.stop()
 
-st.logo(logo_segun_tema(horizontal=True), icon_image=ICONO, size="large")
-
-paginas = [st.Page(pagina_bandeja, title="Bandeja", icon=":material/inbox:", url_path="bandeja", default=True)]
+# Las sesiones existentes mantienen la vista que tenían al iniciar sesión.
+integrada = st.session_state.get("interfaz_globex", False)
+if not integrada:
+    st.logo(logo_segun_tema(horizontal=True), icon_image=ICONO, size="large")
+pag_bandeja = st.Page(pagina_consola if integrada else pagina_bandeja, title="Conversaciones" if integrada else "Bandeja",
+                      icon=":material/inbox:", url_path="bandeja", default=True)
+paginas = [pag_bandeja]
 if st.session_state.usuario_actual["rol"] == "admin":
-    paginas.append(st.Page(pagina_metricas, title="Métricas", icon=":material/monitoring:", url_path="metricas"))
-
-pagina = st.navigation(paginas, position="top")
+    pag_metricas = st.Page(pagina_rendimiento if integrada else pagina_metricas, title="Métricas", icon=":material/monitoring:", url_path="metricas")
+    paginas.append(pag_metricas)
+    if integrada:
+        pag_avanzado = st.Page(pagina_metricas, title="Informe técnico", url_path="informe-tecnico")
+        paginas.append(pag_avanzado)
+pagina = st.navigation(paginas, position="hidden" if integrada else "top")
+if integrada and pagina.url_path == "informe-tecnico":
+    st.html(UI / "metricas.css")
+    with st.sidebar:
+        st.image(LOGO_OSCURO, width=100)
+        st.caption("ATENCIÓN POR WHATSAPP")
+        for etiqueta, icono, vista in (("Dashboard", "dashboard", "panel"), ("Conversaciones", "forum", "bandeja"),
+                                        ("Tabla de chats", "table_rows", "tabla")):
+            if st.button(etiqueta, icon=f":material/{icono}:", width="stretch"):
+                st.session_state.vista = vista
+                st.switch_page(pag_bandeja)
+        if st.button("Métricas", icon=":material/monitoring:", width="stretch"):
+            st.switch_page(pag_metricas)
+    st.title("Informe técnico de Globix")
+    if st.button("Volver a la consola", icon=":material/arrow_back:", type="tertiary"):
+        st.switch_page(pag_bandeja)
 pagina.run()
