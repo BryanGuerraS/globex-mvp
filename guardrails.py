@@ -79,6 +79,11 @@ RESTRICCIONES_ADUANA = {
             "proteína",
             "medicamento",
             "medicina",
+            "creatina",
+            "colágeno",
+            "colageno",
+            "omega 3",
+            "coricidin",
         ],
         "entidad": "RECETA MÉDICA VISADA",
         "mensaje": (
@@ -434,7 +439,7 @@ _NUM_PALABRA = {"un": 1, "una": 1, "uno": 1, "dos": 2, "tres": 3, "cuatro": 4, "
 _CANTIDAD = r"(\d{1,3}|" + "|".join(_NUM_PALABRA) + r")"
 
 TEXTO_REGLA_DENTRO = ("✅ Sí: traer {n} {unidad} de {nombre} está dentro del máximo de {maximo} por {ambito}. "
-                      "Si quieres, cuéntame el precio en USD y el peso en kg y lo cotizo 😊")
+                      "Si quieres, cuéntame el precio en USD y lo cotizo 😊")
 TEXTO_REGLA_EXCEDE = "⚠️ No: el máximo es de {maximo} {unidad} de {nombre} por {ambito}, así que {n} lo supera."
 TEXTO_REGLA_MAXIMO = "📦 El máximo es de {maximo} {unidad} de {nombre} por {ambito}."
 TEXTO_REGLA_COLECCION = ("✅ Sí: las figuras de colección pueden pasar de 4 unidades. El máximo de 4 por "
@@ -464,6 +469,8 @@ def cantidad_del_producto(texto: str, lim: Dict) -> Optional[int]:
     Si pregunta por marcas o por contarlas por separado ("dos cremas de una marca y dos de The Ordinary"),
     se suman todas las cantidades: la marca no cambia el máximo de la categoría (guía §3.4)."""
     t = _normalizar(texto or "")
+    # Que un importe anterior o el peso no se conviertan en pares o unidades.
+    t = re.sub(r"(?:usd|us\$|\$)\s*\d[\d.,]*|\d[\d.,]*\s*(?:kg|usd|dolares|gramos)\b", " ", t)
     if _SUMAR_CANTIDADES.search(t):
         valores = [int(v) if v.isdigit() else _NUM_PALABRA[v] for v in _CANTIDAD_SUELTA.findall(t)]
         valores = [v for v in valores if v <= 50]

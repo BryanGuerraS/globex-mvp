@@ -13,11 +13,20 @@
 ## Petición
 
 ```json
-{"sesion_id": "prueba-01", "mensaje": "Quiero traer una laptop de 650 dólares que pesa 2.5 kg"}
+{"sesion_id": "prueba-01", "mensaje": "Laptop, 1 unidad, USD 650 en total, 2,5 kg en total"}
 ```
 
 - `sesion_id`: 1 a 40 letras, números, `-` o `_`. La misma sesión continúa la conversación (Globix recuerda las últimas 12 h). Usa una nueva para empezar de cero.
 - `mensaje`: hasta 1000 caracteres. Para "tocar" un botón, envía su título tal cual (por ejemplo `Cotizar envío` o `Hablar con un asesor`); tras una cotización también vale el número de la opción.
+
+Para cotizar dos productos en un mensaje, separa las filas con un salto de línea.
+
+```text
+iPhone 16, 2 unidades, Amazon, USD 1,200 en total
+Audífonos Sony, 2 unidades, eBay, USD 120 por unidad, 0,50 kg en total
+```
+
+La opción `Modificar cotización` permite escribir `Modificar 1 y 2`, `Eliminar 2` o `Agregar más productos`. Para modificar, escribe una línea por producto, por ejemplo `iPhone 16, cantidad: 3`. El borrado requiere confirmación. La opción `Nueva cotización` mantiene la sesión y abre un pedido independiente. El asesor recibe el historial de las cotizaciones de esa sesión, cada una con su última versión emitida.
 
 ## Respuesta
 
@@ -28,8 +37,8 @@
   "tipo_respuesta": "cotizacion",
   "respuestas": [
     {"tipo": "cotizacion", "texto": "📄 Te envío adjunto tu cotización *referencial*.\n\n📦 *COTIZACIÓN ESTIMADA GLOBEX* ...", "opciones": []},
-    {"tipo": "lista", "texto": "Total estimado: *USD 893.92*. ¿Qué deseas hacer ahora? 😊\n\n1. Agregar más productos\n...",
-     "opciones": ["Agregar más productos", "Modificar o eliminar", "Nueva cotización", "Continuar con la compra", "Hablar con un asesor"]}
+    {"tipo": "lista", "texto": "💰 Total estimado: *USD 893.92*\n\n¿Qué deseas hacer ahora? 😊\n\n1. Modificar cotización\n2. Nueva cotización\n3. Datos del almacén en Miami\n4. Hablar con un asesor",
+     "opciones": ["Modificar cotización", "Nueva cotización", "Datos del almacén en Miami", "Hablar con un asesor"]}
   ]
 }
 ```
@@ -66,7 +75,7 @@ def preguntar(sesion_id: str, mensaje: str) -> dict:
     r.raise_for_status()
     return r.json()
 
-for m in ["Hola", "Cotizar envío", "Unas zapatillas de 90 dólares, 1 kg"]:
+for m in ["Hola", "Cotizar envío", "Zapatillas, 1 par, Amazon, USD 90 en total, 1 kg"]:
     for resp in preguntar("prueba-02", m)["respuestas"]:
         print(resp["tipo"], "→", resp["texto"], resp["opciones"] or "")
 ```

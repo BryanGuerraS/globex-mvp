@@ -361,11 +361,17 @@ def actualizar_estado_chat(
         conn.commit()
 
 
-def obtener_todos_los_chats() -> List[Dict]:
+def obtener_todos_los_chats(*, con_borrador: bool = False) -> List[Dict]:
     init_db()
     with get_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM chats ORDER BY updated_at DESC")
+        if con_borrador:
+            cursor.execute(
+                "SELECT c.*, b.datos AS datos_pedido FROM chats c "
+                "LEFT JOIN borrador_pedido b ON b.chat_id = c.chat_id ORDER BY c.updated_at DESC"
+            )
+        else:
+            cursor.execute("SELECT * FROM chats ORDER BY updated_at DESC")
         return [dict(row) for row in cursor.fetchall()]
 
 
@@ -419,7 +425,7 @@ def obtener_chat(chat_id: str) -> Optional[Dict]:
         return dict(row) if row else None
 
 
-def guardar_borrador(chat_id: str, datos: Dict):
+def guardar_borrador(chat_id: str, datos: Dict, *, reiniciar: bool = False):
     """Guarda (reemplaza) el borrador del pedido del chat."""
     with get_connection() as conn:
         conn.execute(
@@ -427,6 +433,12 @@ def guardar_borrador(chat_id: str, datos: Dict):
             "ON CONFLICT(chat_id) DO UPDATE SET datos = excluded.datos, actualizado_at = excluded.actualizado_at",
             (chat_id, json.dumps(datos, ensure_ascii=False), ahora().strftime("%Y-%m-%d %H:%M:%S")),
         )
+        if reiniciar:
+            # El historial permanece archivado. El pedido nuevo ya no tiene proforma ni recordatorio.
+            conn.execute(
+                "UPDATE chats SET producto = NULL, cotizacion_total = NULL, paso_happy_path = 1, "
+                "recordatorio_enviado = 0 WHERE chat_id = ?", (chat_id,)
+            )
         conn.commit()
 
 

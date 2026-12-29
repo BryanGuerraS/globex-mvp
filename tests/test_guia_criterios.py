@@ -96,21 +96,17 @@ def test_pedido_vigente_va_al_llm(api):  # noqa: F811
 
 
 def test_resumen_separa_cotizacion_previa_de_la_correccion(api):  # noqa: F811
-    """Un producto agregado que aún no se puede cotizar (falta su peso) no se mezcla con la cotización emitida."""
+    """Un artículo agregado sin precio se distingue del último total emitido."""
     cliente, con_llm = api
-    con_llm([
-        _respuesta(tool_calls=[_tool_call("c1", "calcular_cotizacion", {"productos": [
-            {"producto": "zapatillas", "precio_unitario_usd": 120, "peso_kg": 1.5}]})]),
-        _respuesta(tool_calls=[_tool_call("r1", "registrar_datos_pedido", {"productos": [
-            {"producto": "taza", "precio_unitario_usd": 15}]})]),
-        _respuesta(content="¿Cuánto pesa la taza en kg? 😊"),
-    ])
+    con_llm([])
     r = cliente.post("/api/eval/caso", headers=KEY, json={
         "corrida_id": "V2", "id": "VIG-2",
-        "mensajes": ["Unas zapatillas de 120 dólares, 1.5 kg", "Agrega también una taza de 15 dólares"]}).json()
+        "mensajes": ["Zapatillas, 1 par, Amazon, USD 120 en total, 1,50 kg en total",
+                     "Modificar cotización", "Agregar más productos", "Taza, 1 unidad, Amazon"]}).json()
     texto = r["resumen_caso"]["texto"]
-    assert "*Pedido vigente (sin recotizar):* zapatillas 1 × USD 120.00, 1.5 kg, taza 1 × USD 15.00" in texto
-    assert "*Cotización previa:* total USD" in texto
+    assert "*Pedido vigente (sin recotizar):* Zapatillas (Amazon) 1 × USD 120.00, 1.5 kg, Taza (Amazon)" in texto
+    assert "*Cotización previa:* total USD 142.50" in texto
+    assert "Taza: precio en USD" in texto
     assert [p["id"] for p in r["datos_recopilados"]["productos"]] == ["P1", "P2"]
 
 
@@ -218,22 +214,18 @@ def test_tax_cero_dicho_queda_como_cero_confirmado():
 
 
 def test_nombre_corregido_y_pendientes_reales(api):  # noqa: F811
-    """VCHAT005/007: 'mi nombre correcto es…' reemplaza al anterior; el peso dado al pedir asesor ya no
-    queda como pendiente; los pendientes incluyen continuar la atención y el TAX desconocido."""
+    """El nombre y el peso real indicados al pedir al asesor sustituyen los anteriores."""
     cliente, con_llm = api
-    con_llm([
-        _respuesta(tool_calls=[_tool_call("r1", "registrar_datos_pedido", {"productos": [
-            {"producto": "mochila", "tienda": "Amazon", "precio_unitario_usd": 60}]})]),
-        _respuesta(tool_calls=[_tool_call("d1", "derivar_a_asesor", {"motivo": "continuar"})]),
-    ])
+    con_llm([_respuesta(content="¡Hola! 😊"), _respuesta(tool_calls=[
+        _tool_call("d1", "derivar_a_asesor", {"motivo": "continuar"})])])
     r = cliente.post("/api/eval/caso", headers=KEY, json={"corrida_id": "V3", "id": "VIG-3", "mensajes": [
-        "Soy Lucía Mena. Quiero cotizar una mochila de Amazon de 60 dólares.",
+        "Soy Lucía Mena", "Mochila, 1 unidad, Amazon, USD 60 en total",
         "Mi nombre correcto es Lucía Leiva. Pesa 1,2 kg con caja. Quiero que un asesor continúe."]}).json()
     texto = r["resumen_caso"]["texto"]
     assert "*Cliente:* Lucía Leiva" in texto and "Mena" not in texto.split("*Mensajes")[0]
     assert "1.2 kg" in texto and "peso en kg" not in texto
     assert "Continuar la atención que pidió el cliente" in texto
-    assert "Confirmar el TAX de mochila" not in texto  # mochila de Amazon: tax free (Globex, 18/12)
+    assert "Confirmar el TAX de Mochila" not in texto  # mochila de Amazon: tax free (Globex, 18/12)
     assert "*Mensajes del cliente:*" in texto and "Soy Lucía Mena" in texto
 
 

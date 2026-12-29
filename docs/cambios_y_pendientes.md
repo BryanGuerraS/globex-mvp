@@ -73,33 +73,34 @@ Si el panel necesita un dato nuevo del backend, pídeselo a Bryan en vez de camb
 
 ### Cotizar
 
-- El formato para cotizar trae dos ejemplos y pide el TAX como importe en USD.
-- Si el cliente no entiende, Globix lo guía paso a paso. Si no sabe el peso, le sugiere un aproximado o buscarlo en
-  internet.
-- **«Sin TAX» es TAX 0 en cualquier tienda.** «Sin incluir el TAX» o «antes de TAX» suma el 7 %.
-- Amazon y eBay van sin TAX (*tax free*) con la dirección de Globex.
-- La proforma, en imagen y en PDF, muestra solo cada concepto y su monto.
+La bienvenida conserva el botón **Cotizar envío**. El [formato y los ejemplos de la API](api_chat.md) usan un producto por línea.
+
+- Si falta el nombre o precio de uno o varios productos, Globix pide solo esos datos juntos. Si falta la cantidad, considera una unidad.
+- Los precios y pesos se entienden como totales de cada línea, salvo que el cliente indique que son por unidad. La indicación también se aplica al completar o corregir una línea.
+- El peso proporcionado tiene prioridad. Si falta, se usa la referencia del producto, luego la de la familia y por último 1 kg por unidad. El peso de toda la compra se usa una sola vez.
+- El impuesto se calcula por línea. Amazon y eBay tienen 0 %. Para las demás tiendas o si falta la tienda, se estima 7 %. Se respetan los importes explícitos y se evita sumar dos veces un impuesto incluido.
+- La proforma mantiene el TAX, incluso si es cero. No se agrega un anuncio automático.
 
 ### Después de cotizar
 
-El cliente ve cinco opciones, que puede tocar o escribir por número o nombre:
+El cliente recibe la imagen y el total estimado con cuatro acciones en este orden.
 
-1. **Agregar más productos**, sin perder los que ya tenía.
-2. **Modificar o eliminar productos.** Se confirma antes de eliminar, y «Cancelar» deja todo como estaba.
-3. **Nueva cotización.** La anterior se guarda y el cliente puede volver a ella.
-4. **Continuar con la compra.** Globix da los pasos y la dirección de Miami, pregunta cómo recibirá el pedido, pide su
-   nombre o los datos de provincia, y pasa el caso al asesor.
-5. **Hablar con un asesor.**
+1. **Modificar cotización** permite editar, eliminar previa confirmación o agregar productos. Cada recálculo actualiza el mismo pedido y presenta los cambios.
+2. **Nueva cotización** archiva la anterior para el asesor y abre un pedido independiente.
+3. **Datos del almacén en Miami** envía el flyer con un texto breve y las opciones **Nueva cotización** y **Hablar con un asesor**.
+4. **Hablar con un asesor** pausa el bot y entrega en la consola las cotizaciones de esa conversación, numeradas cuando hay varias. Si falta el nombre, se pide una vez sin demorar la derivación.
 
-Cada cambio emite una sola cotización actualizada, con el mismo total en WhatsApp, el PDF y la consola.
+### Historial del asesor
+
+Cada número identifica un pedido. Retomar o modificar un pedido conserva el número. El asesor recibe su última emisión válida, con productos, tiendas, cantidades, precios, pesos, desglose, fecha y total. Las correcciones sin calcular figuran aparte. La ventana de 12 horas del modelo no recorta el historial almacenado.
+
+En **Caso y acciones**, el asesor puede descargar los PDF anteriores por número. La acción de validar y enviar al cliente usa solo la proforma vigente. La consulta autenticada de la consola `GET /api/download-pdf/{chat_id}?numero=1` requiere que el archivo pertenezca a esa cotización de ese chat. Los registros antiguos solo muestran los datos que tenían guardados. La conservación depende de que sigan disponibles SQLite y los archivos de proformas en el servidor.
 
 ### Flyers
 
-Se envían una vez cada 12 horas por chat, junto al texto:
-
-- **Dirección de Miami:** al continuar la compra o al preguntar la dirección.
-- **Tarifas a provincia:** al preguntar por envíos a provincia, salvo que pregunte por otra empresa.
-- **Datos de la agencia Shalom:** al pedir el envío de su pedido a provincia.
+- **Miami** y **tarifas a provincia** muestran el flyer una vez por solicitud explícita. Si la imagen no se envía, se ofrece la información en texto.
+- **Provincias** mantiene Shalom y otras empresas. Se piden nombre y apellidos, DNI, destino, empresa y agencia de recojo si se conoce. El celular se conserva si el cliente lo proporciona.
+- La tarifa de Shalom no se aplica a otra empresa.
 
 ### Conversación y control de mercancía
 
@@ -111,14 +112,12 @@ Se envían una vez cada 12 horas por chat, junto al texto:
 ### Funcionamiento
 
 - Globix reparte las llamadas al LLM entre las claves de Groq antes de llegar a su límite.
-- Un agente recorre 28 conversaciones de clientes con el LLM real para detectar fallas. Pruebas automáticas: 939.
+- Los ejemplos de aceptación en `tests/test_informe_qa.py` simulan WhatsApp y el modelo. Los casos de cantidades, peso y tope están en `tests/test_pesos_y_bases.py`. La evaluación con clientes simulados y proveedor real se mantiene por separado.
 
 ## 3. Por confirmar con Miguel
 
-- **Los textos nuevos** de la edición, los flyers y «Continuar con la compra». Los redactó la IA a partir de su
-  documento.
-- **Después de «Continuar con la compra» ya no vuelve el menú de cinco opciones**, porque el cliente pasa al asesor. Su
-  documento pedía mostrarlo después de cada opción.
+- Si en la atención general se pedirá algún dato adicional al nombre.
+- Qué indicación específica dar si el cliente pregunta en qué campo de una tienda debe colocar la suite o la identificación GX.
 
 ## 4. Pendiente por el lado de Bryan
 

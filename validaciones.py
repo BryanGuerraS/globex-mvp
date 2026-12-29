@@ -13,6 +13,8 @@ import re
 import unicodedata
 from typing import Iterable, List, Optional, Tuple, Union
 
+from product_catalog import buscar_peso_producto
+
 # Tolerancia relativa para aceptar conversiones de unidades y redondeos del LLM.
 _TOLERANCIA = 0.02
 
@@ -169,7 +171,7 @@ def validar_argumentos_cotizacion(
     peso = _a_numero(args.get("peso_kg"))
 
     if valor is None or peso is None:
-        return "Faltan el valor en USD o el peso en kg, o no son números. Pide al cliente el dato que falta."
+        return "Faltan el valor en USD o el peso en kg, o no son números. Usa el catálogo para el peso y pide solo el precio si falta."
     if valor <= 0 or peso <= 0:
         return "El valor y el peso deben ser mayores a cero. Pide al cliente que confirme los datos."
 
@@ -187,11 +189,11 @@ def validar_argumentos_cotizacion(
         _cerca(peso, n * factor * veces)
         for n in numeros for factor in _FACTORES_A_KG for veces in {1, cantidad}
     )
-    peso_de_catalogo = any(_cerca(peso, p) for p in pesos_referenciales)
+    peso_de_catalogo = any(abs(peso - p * n) < 0.00005 for p in pesos_referenciales for n in {1, cantidad})
     if not (peso_del_cliente or peso_de_catalogo):
         return (
             f"El peso {peso} kg no aparece en los mensajes del cliente ni en el catálogo. "
-            "No lo supongas: usa consultar_peso_producto o pide al cliente el peso."
+            "No lo supongas: usa consultar_peso_producto con el nombre del artículo."
         )
 
     return valor, peso
@@ -217,7 +219,7 @@ def validar_cantidad(args: dict, textos_cliente: Iterable[str]) -> Union[int, st
     if cantidad > 1 and not any(_cerca(cantidad, n) for n in numeros_en_texto(textos_cliente)):
         return (
             f"La cantidad {cantidad} no aparece en los mensajes del cliente. "
-            "No la supongas: deja cantidad vacía si el cliente dio el precio total."
+            "No la supongas: conserva las unidades que indicó el cliente."
         )
     return cantidad
 
@@ -229,14 +231,17 @@ def validar_cantidad(args: dict, textos_cliente: Iterable[str]) -> Union[int, st
 # que le falta el TAX.
 _SIN_TAX_CERO = re.compile(r"\bsin\s+tax(?:es)?\b(?!\s+inclu)")
 _CON_TAX = re.compile(r"\bcon\s+(?:el\s+)?tax(?:es)?\b")
-_OTRO_PRODUCTO = re.compile(r"\n|;|(?:,|\by)\s+(?=(?:un|una|unos|unas|otr[oa]s?|\d+)\s+(?!unidad|kg|kilo|gramo|lb|libra|usd|dolar)[a-z])")
+_OTRO_PRODUCTO = re.compile(
+    r"\n|;|(?:,|\by)\s+(?=(?:un|una|unos|unas|otr[oa]s?|\d+)\s+"
+    r"(?!unidad|kg|kilo|gramo|gr?\b|lb|libra|oz\b|onza|usd|dolar)[a-z])"
+)
 
 
 def sin_tax_dicho(producto: Optional[str], textos: Iterable[str], unico: bool) -> bool:
     """El cliente dijo "sin TAX" para ese producto (con varios, en la parte del mensaje que lo nombra)."""
     texto = _sin_tildes("\n".join(textos).lower())
     if not unico:
-        tokens = [t.rstrip("s") for t in re.findall(r"[a-zñ]{3,}", _sin_tildes((producto or "").lower()))]
+        tokens = [_raiz_producto(t) for t in re.findall(r"[a-zñ]{3,}", _sin_tildes((producto or "").lower()))]
         partes = [p for p in _OTRO_PRODUCTO.split(texto) if tokens and all(t in p for t in tokens)]
         if not partes:
             return False
@@ -465,9 +470,9 @@ MAX_PRODUCTOS = 10
 
 
 _KG_POR_UNIDAD = re.compile(
-    r"(\d+(?:[.,]\d+)?)\s*(kg|kilos?|kilogramos?|g|gr|gramos?|lbs?|libras?)\s*(?:\(?\s*)(?:por\s+(?:cada\s+)?"
+    r"(\d+(?:[.,]\d+)?)\s*(kg|kilos?|kilogramos?|g|gr|gramos?|lbs?|libras?|oz|onzas?)\s*(?:\(?\s*)(?:por\s+(?:cada\s+)?"
     r"(?:unidad|uno|una|pieza|par)|cada\s+(?:un[oa]?|par|unidad)|c/u)\b"
-    r"|\bcada\s+(?:un[oa]|unidad|par)\s+pesa\s+(\d+(?:[.,]\d+)?)\s*(kg|kilos?|kilogramos?|g|gr|gramos?|lbs?|libras?)\b")
+    r"|\bcada\s+(?:un[oa]|unidad|par)\s+pesa\s+(\d+(?:[.,]\d+)?)\s*(kg|kilos?|kilogramos?|g|gr|gramos?|lbs?|libras?|oz|onzas?)\b")
 
 
 def dicho(valor: Optional[float], textos: Iterable[str], peso: bool = False) -> bool:
@@ -482,6 +487,12 @@ _PESO_CON_UNIDAD = re.compile(r"(\d+(?:[.,]\d+)?)\s*(kg|kilos?|kilogramos?|gr?|g
 
 def _factor_a_kg(unidad: str) -> float:
     return {"k": 1.0, "l": 0.45359237, "o": 0.028349523}.get(unidad[0], 0.001)
+
+
+def pesos_explicitos(textos: Iterable[str]) -> List[float]:
+    """Pesos con unidad declarada por el cliente, convertidos a kg."""
+    return [round(float(n.replace(",", ".")) * _factor_a_kg(u), 4)
+            for texto in textos for n, u in _PESO_CON_UNIDAD.findall(_sin_tildes(texto.lower()))]
 
 
 def corregir_unidad_de_peso(valor: float, texto: str) -> float:
@@ -529,7 +540,7 @@ def peso_dicho_por_unidad(peso_kg: float, textos: Iterable[str]) -> bool:
     texto = _sin_tildes(" ".join(textos).lower())
     for a, ua, b, ub in _KG_POR_UNIDAD.findall(texto):
         unidad = ua or ub
-        factor = 1.0 if unidad.startswith("k") else 0.45359237 if unidad.startswith("l") else 0.001
+        factor = _factor_a_kg(unidad)
         if _cerca(peso_kg, float((a or b).replace(",", ".")) * factor):
             return True
     return False
@@ -539,99 +550,241 @@ _UNIDADES_PRODUCTO = {"un": 1, "una": 1, "dos": 2, "tres": 3, "cuatro": 4, "cinc
                       "ocho": 8, "nueve": 9, "diez": 10, "docena": 12}
 
 
+def _raiz_producto(palabra: str) -> str:
+    # El modelo puede normalizar «celulares» como «celular».
+    if palabra.endswith(("res", "les", "jes", "nes")):
+        return palabra[:-2]
+    return palabra.removesuffix("s")
+
+
 def unidades_dichas(producto: Optional[str], textos: Iterable[str]) -> int:
     """Unidades del producto que nombró el cliente ("3 polos de Zara, USD 60 en total" -> 3); 1 si no queda claro."""
     tokens = [t.rstrip("s") for t in re.findall(r"[a-zñ]{3,}", _sin_tildes((producto or "").lower()))]
+    texto = _sin_tildes("\n".join(textos).lower())  # el número y el producto, en la misma línea
+    # No confundir una presentación «pack de 3 unidades» con tres packs.
+    conjunto = re.compile(r"\b(?:juego|set|pack|kit|caja|paquete|combo)\s+(?:de\s+)?$")
+    cantidades = {int(m[1]) for m in re.finditer(r"(?<![\d.,])\b(\d{1,3})\s*(?:unidad(?:es)?|uds?|u)\b", texto)
+                  if not conjunto.search(texto[:m.start()])}
+    if len(cantidades) == 1 and 1 <= max(cantidades) <= CANTIDAD_MAXIMA:
+        return cantidades.pop()
     if not tokens:
         return 1
-    texto = _sin_tildes("\n".join(textos).lower())  # el número y el producto, en la misma línea
     halladas = set()
     for m in re.finditer(r"(?<![\d.,])(\d{1,2}|" + "|".join(_UNIDADES_PRODUCTO) + r") +(?:pares? +de +)?([a-zñ]{3,})", texto):
-        if m.group(2).rstrip("s") != tokens[0] or re.search(r"(?:(?:juego|set|pack|kit|caja|paquete|combo)\s+(?:de\s+)?|(?:usd|\$|s/|tax|total)\s*)$",
-                                                            texto[:m.start()]):
+        prefijo = texto[:m.start()]
+        if (_raiz_producto(m.group(2)) != tokens[0] or conjunto.search(prefijo)
+                or re.search(r"(?:usd|\$|s/|tax|total)\s*$", prefijo)):
             continue
         halladas.add(int(m.group(1)) if m.group(1).isdigit() else _UNIDADES_PRODUCTO[m.group(1)])
     return halladas.pop() if len(halladas) == 1 and 1 <= max(halladas) <= CANTIDAD_MAXIMA else 1
 
 
+def textos_de_linea(bruto: dict, textos: Iterable[str], brutos: List[dict], indice: int) -> List[str]:
+    """Aísla el texto de un artículo. La aclaración 'por unidad' o 'sin TAX' no pasa a otro."""
+    textos = list(textos)
+    # En una importación del historial puede venir también el pedido anterior.
+    for i in range(len(textos) - 1, -1, -1):
+        if _sin_tildes(textos[i].lower()).strip(" .!¡") in ("nueva cotizacion", "quiero una nueva cotizacion", "cotizar otro"):
+            textos = textos[i + 1:]
+            break
+    literal = bruto.get("texto_linea")
+    if literal and isinstance(literal, str) and any(literal in t for t in textos):
+        return [literal]
+    if len(brutos) == 1:
+        return textos
+
+    def palabras(fila):
+        nombre = str(fila.get("producto") or "") if isinstance(fila, dict) else ""
+        return {_raiz_producto(t) for t in re.findall(r"\w+", _sin_tildes(nombre.lower()))}
+
+    # En «iPhone 16» y «funda para iPhone 16» el modelo está en ambas
+    # descripciones. Asignar el segundo renglón al nombre más específico.
+    propias = []
+    pedidas = palabras(bruto)
+    especificas = [palabras(b) for b in brutos if pedidas < palabras(b)]
+    partes = [p for p in _OTRO_PRODUCTO.split(_sin_tildes("\n".join(textos).lower())) if p.strip()]
+    for parte in partes:
+        tokens = {_raiz_producto(t) for t in re.findall(r"\w+", parte)}
+        if pedidas and pedidas <= tokens and not any(s <= tokens for s in especificas):
+            propias.append(parte)
+    if len(propias) == 1:
+        return propias
+    if len(partes) == len(brutos) and (not propias or partes[indice] in propias):
+        return [partes[indice]]
+    return propias or textos
+
+
+# Una declaración de precio por unidad no cambia el peso, ni viceversa.
+_UNITARIO = re.compile(
+    r"\b(?:por\s+(?:cada\s+)?(?:unidad|pieza|par|uno|una)|cada\s+(?:un[oa]?|par|unidad|pieza)|"
+    r"c\s*/\s*u|unitari[oa])\b"
+)
+
+
+def precio_por_unidad(valor: float, textos: Iterable[str]) -> bool:
+    """Reconoce también la forma conjunta «USD 100 y 0,3 kg por unidad»."""
+    for fragmento in reversed(list(textos)):
+        t = _sin_tildes(fragmento.lower())
+        for m in reversed(list(_NUMERO.finditer(t))):
+            if not any(abs(valor - n) < 0.005 for n in _interpretar_numero(m.group())):
+                continue
+            sufijo = re.sub(r"^\s*(?:usd|soles|dolares?)?\s*", "", t[m.end():])
+            prefijo = re.sub(r"(?:usd|\$)\s*$", "", t[:m.start()]).rstrip()
+            if _PESO_CON_UNIDAD.match(t, m.start()):
+                continue
+            sufijo = re.sub(r"^y\s+\d+(?:[.,]\d+)?\s*(?:kg|kilos?|gr?|gramos?)\s*", "", sufijo)
+            return bool(_UNITARIO.match(sufijo.lstrip("( ")) or
+                        re.search(r"(?:cada (?:uno|una|par|unidad)|precio (?:unitario|por unidad))"
+                                  r"(?: cuesta| vale| a| es| de)?\s*:?\s*$", prefijo))
+    return False
+
+
+def _precio_linea(valor, cantidad: int, textos: List[str], tax: Optional[float]):
+    """Convierte una vez el importe escrito a precio unitario para el motor."""
+    precio = _a_numero(valor)
+    if precio is None or precio <= 0:
+        return "El precio debe ser un número mayor a cero."
+    # Un «USD» es mejor evidencia que un número coincidente de modelo o de peso.
+    # Si el modelo ya dividió el importe, reconstruir la base desde el original.
+    if cantidad > 1:
+        for t in reversed(textos):
+            montos = _PRECIO_EN_TEXTO.findall(_sin_tildes(t.lower()))
+            if len(montos) != 1:
+                continue
+            for importe in _interpretar_numero(montos[0][0] or montos[0][1]):
+                if abs(precio - importe) < 0.005 or abs(precio - importe / cantidad) < 0.00501:
+                    if precio_por_unidad(importe, [t]):
+                        return importe, "unidad"
+                    return round(importe / cantidad, 6), "total"
+    if any(abs(precio - n) < 0.005 for n in numeros_en_texto(textos)):
+        if precio_por_unidad(precio, textos):
+            return precio, "unidad"
+        return round(precio / cantidad, 6), "total"
+    # El modelo puede devolver el unitario ya dividido. Reconstruirlo con el total
+    # original evita perder centavos al repartir USD 100 entre tres artículos.
+    if cantidad > 1:
+        for n in reversed(numeros_en_texto(textos)):
+            if abs(precio - n / cantidad) < 0.00501:
+                return round(n / cantidad, 6), "total"
+    if any(abs(precio - n) < 0.005 for n in _bases_desde_total(tax, cantidad, textos)):
+        return precio, "total"
+    return f"El valor {precio} USD no aparece en los mensajes del cliente. No lo supongas."
+
+
+def _peso_linea(bruto: dict, cantidad: int, textos: List[str], peso_total: Optional[float]):
+    """Devuelve peso de línea, procedencia y base. La referencia es de este producto."""
+    peso = _a_numero(bruto.get("peso_kg"))
+    if bruto.get("peso_kg") is not None and (peso is None or peso <= 0):
+        return "El peso debe ser un número mayor a cero."
+    if peso_total is not None and peso is None:
+        return None, "peso_total", "total"
+
+    # Un peso escrito con su unidad prevalece incluso si el modelo envía el
+    # unitario del catálogo o el valor ya multiplicado.
+    medidas = pesos_explicitos(textos)
+    if medidas:
+        real = next((kg for kg in reversed(medidas) if peso is not None and _cerca(kg, peso)), medidas[-1])
+        if real <= 0:
+            return "El peso debe ser un número mayor a cero."
+        if peso_dicho_por_unidad(real, textos):
+            return round(real * cantidad, 4), "cliente", "unidad"
+        return real, "cliente", "total"
+
+    referencia = buscar_peso_producto(str(bruto.get("producto") or ""))
+    if referencia:
+        unitario = referencia["peso_kg"]
+        total = round(unitario * cantidad, 4)
+        if peso is None or any(abs(peso - v) < 0.00005 for v in (unitario, total)):
+            return total, "catalogo", "unidad"
+
+    if peso is None:
+        return None, None, "total"
+    # Para «medio kilo», «pesa dos kilos» o una respuesta corta sin unidad.
+    if any(re.search(r"\b(?:pes[oa]\w*|kilos?|gramos?|libras?|onzas?)\b", t.lower()) or
+           _NUMERO.fullmatch(t.strip()) for t in textos) and dicho(peso, textos, peso=True):
+        return peso, "cliente", "total"
+    return f"El peso {peso} kg no aparece en los mensajes del cliente ni en el catálogo de este producto."
+
+
 def validar_productos(
     args: dict, textos_cliente: Iterable[str], pesos_referenciales: Iterable[float] = ()
 ) -> Union[Tuple[list, Optional[float]], str]:
-    """Valida los productos que el LLM pasa a calcular_cotizacion.
+    """Valida el pedido completo, también en el formato heredado de una línea."""
+    if "productos" not in args:
+        args = {**args, "productos": [{**args, "precio_unitario_usd": args.get("valor_producto_usd")}]}
+    return _validar_lineas(args, list(textos_cliente), parcial=False)
 
-    Acepta `productos` (lista) o, por compatibilidad, los campos de un solo producto en `args`.
-    Cada precio, cantidad, peso y TAX se ancla al texto del cliente con las mismas reglas de
-    siempre. Devuelve (productos para el motor, peso_total_kg o None) o el motivo del rechazo.
-    """
-    textos = list(textos_cliente)
-    pesos_ref = list(pesos_referenciales)
+
+def validar_datos_parciales(
+    args: dict, textos_cliente: Iterable[str], pesos_referenciales: Iterable[float] = ()
+) -> Union[Tuple[list, Optional[float]], str]:
+    """Conserva lo recibido y usa las mismas reglas que la cotización definitiva."""
+    return _validar_lineas(args, list(textos_cliente), parcial=True)
+
+
+def _validar_lineas(args: dict, textos: List[str], parcial: bool):
+    # No utilizar la lista global de pesos de la conversación para validar una
+    # línea. Se consulta el producto concreto para evitar cruces entre artículos.
     brutos = args.get("productos")
-    if not brutos:
-        brutos = [{"producto": args.get("producto"), "precio_unitario_usd": args.get("valor_producto_usd"),
-                   "cantidad": args.get("cantidad"), "peso_kg": args.get("peso_kg"),
-                   "tax_tienda_usd": args.get("tax_tienda_usd"), "sin_tax": args.get("sin_tax")}]
-    if not isinstance(brutos, list) or len(brutos) > MAX_PRODUCTOS:
+    if not isinstance(brutos, list) or not 1 <= len(brutos) <= MAX_PRODUCTOS:
         return f"Pasa entre 1 y {MAX_PRODUCTOS} productos en la lista 'productos'."
 
     peso_total = _a_numero(args.get("peso_total_kg"))
-    if args.get("peso_total_kg") is not None and (peso_total is None or peso_total <= 0):
-        return "El peso total debe ser un número mayor a cero, en kg."
+    if args.get("peso_total_kg") is not None:
+        if peso_total is None or peso_total <= 0:
+            return "El peso total debe ser un número mayor a cero, en kg."
+        if not dicho(peso_total, textos, peso=True):
+            return f"El peso total {peso_total} kg no aparece en los mensajes del cliente."
 
     salida = []
     for i, b in enumerate(brutos, 1):
         if not isinstance(b, dict):
-            return "Cada producto debe ser un objeto con su precio y su peso."
-        etiqueta = f"Producto {i}" + (f" ({b.get('producto')})" if b.get("producto") else "")
-        legado = {"valor_producto_usd": b.get("precio_unitario_usd", b.get("valor_producto_usd")),
-                  "cantidad": b.get("cantidad"), "tax_tienda_usd": b.get("tax_tienda_usd"),
-                  "sin_tax": b.get("sin_tax")}
-        # "Amazon, sin TAX": en una tienda tax free el sistema ya pone 0; no hace falta que lo justifique
-        if b.get("sin_tax") is True and es_tienda_tax_free(b.get("tienda"), textos):
-            legado["sin_tax"] = None
-        sin_tax = sin_tax_dicho(b.get("producto"), textos, len(brutos) == 1)
-        if sin_tax:
-            legado["sin_tax"] = None
-        cantidad = validar_cantidad(legado, textos)
+            return "Cada producto debe ser un objeto."
+        producto = str(b.get("producto") or "").strip()[:100] or None
+        if producto and _sin_tildes(producto.lower()) in {"none", "null", "producto", "sin especificar"}:
+            producto = None
+        tienda = str(b.get("tienda") or "").strip()[:30] or None
+        etiqueta = f"Producto {i}" + (f" ({producto})" if producto else "")
+        propios = textos_de_linea(b, textos, brutos, i - 1)
+        cantidad = validar_cantidad(b, propios)
         if isinstance(cantidad, str):
             return f"{etiqueta}: {cantidad}"
-        peso_item = b.get("peso_kg")
-        if peso_item is None and peso_total is None:
-            return (f"{etiqueta}: falta su peso. Pide el peso de cada producto o el peso total del pedido "
-                    "(peso_total_kg), o usa consultar_peso_producto.")
-        legado["peso_kg"] = peso_item if peso_item is not None else peso_total
-        tax = validar_tax_tienda(legado, textos)
+        # Un 1 predeterminado del modelo no debe anular «2 unidades» escritas.
+        if cantidad == 1:
+            cantidad = unidades_dichas(producto, propios)
+        peso = _peso_linea(b, cantidad, propios, peso_total)
+        if isinstance(peso, str):
+            return f"{etiqueta}: {peso}"
+        kilos, origen_peso, base_peso = peso
+        if producto and kilos is None and peso_total is None:
+            producto = None
+        if not parcial and kilos is None and peso_total is None:
+            return f"{etiqueta}: falta el nombre del producto."
+
+        sin_tax = sin_tax_dicho(producto, propios, len(brutos) == 1 or propios != textos)
+        exenta = es_tienda_tax_free(tienda, propios)
+        datos_tax = {**b, "sin_tax": None} if exenta or sin_tax else b
+        tax = validar_tax_tienda(datos_tax, propios)
         if isinstance(tax, str):
             return f"{etiqueta}: {tax}"
-        dicho = _tax_dicho(legado, textos)
-        # Derivados aceptados: base = total − TAX, y precio unitario = total / cantidad ("2 pares, en
-        # total 180 dólares" -> 90 c/u)
-        derivados = _bases_desde_total(dicho, cantidad, textos) + (
-            [round(n / cantidad, 2) for n in numeros_en_texto(textos)] if cantidad > 1 else [])
-        validacion = validar_argumentos_cotizacion(legado, textos, pesos_ref, cantidad, derivados)
-        if isinstance(validacion, str):
-            return f"{etiqueta}: {validacion}"
-        valor, peso = validacion
-        # "2 unidades, 0,4 kg por unidad": si el LLM pasó el peso de una, va el de todas
-        if peso_item is not None and cantidad > 1 and peso_dicho_por_unidad(peso, textos):
-            peso = round(peso * cantidad, 4)
-        tax = _tax_final(tax, dicho, valor, cantidad, textos, un_producto=len(brutos) == 1)
-        tax_free = es_tienda_tax_free(b.get("tienda"), textos) and not (dicho and dicho > 0)
-        tax_cero = sin_tax and not tax_free and not dicho
+        declarado = _tax_dicho(datos_tax, propios)
+        precio, base_precio = None, "total"
+        importe = b.get("precio_unitario_usd", b.get("valor_producto_usd"))
+        if importe is not None or not parcial:
+            calculo = _precio_linea(importe, cantidad, propios, declarado)
+            if isinstance(calculo, str):
+                return f"{etiqueta}: {calculo}"
+            precio, base_precio = calculo
+            tax = _tax_final(tax, declarado, precio, cantidad, propios,
+                             un_producto=len(brutos) == 1 or propios != textos)
+        tax_free = exenta and not declarado
+        tax_cero = sin_tax and not tax_free and not declarado
         if tax_free or tax_cero:
             tax = 0.0
-        # "3 polos, USD 60 en total": el LLM deja la cantidad vacía porque el precio es el total. Se guardan las tres
-        # unidades (mismo total) para que al pasar a cuatro no se multiplique el lote entero
-        if b.get("cantidad") is None and cantidad == 1:
-            dichas = unidades_dichas(b.get("producto"), textos)
-            if dichas > 1:
-                cantidad, valor = dichas, round(valor / dichas, 6)
-        salida.append({"producto": (str(b.get("producto") or "").strip()[:40] or None),
-                       "tienda": (str(b.get("tienda") or "").strip()[:30] or None),
-                       "precio_unitario": valor, "cantidad": cantidad,
-                       "peso_kg": peso if peso_item is not None else None, "tax": tax, "tax_free": tax_free,
+        salida.append({"producto": producto, "tienda": tienda, "precio_unitario": precio, "cantidad": cantidad,
+                       "peso_kg": kilos, "base_precio": base_precio, "base_peso": base_peso,
+                       "origen_peso": origen_peso, "tax": tax, "tax_free": tax_free,
                        **({"tax_cero": True} if tax_cero else {})})
-    if peso_total is None and any(p["peso_kg"] is None for p in salida):
-        return "Falta el peso de algún producto."
     return salida, peso_total
 
 
@@ -742,85 +895,15 @@ def datos_que_si_dijo(producto: dict, texto: str) -> List[str]:
     sin_tax = re.sub(r"\btax\b[^,;\n]*", "", t)
     precios = {a or b for a, b in _PRECIO_EN_TEXTO.findall(sin_tax)}
     if producto.get("precio_unitario_usd") is None and len(precios) == 1:
-        por_unidad = " por unidad" if _POR_UNIDAD.search(t) else ""
-        faltan.append(f"precio USD {precios.pop()}{por_unidad}")
+        precio = precios.pop()
+        por_unidad = " por unidad" if precio_por_unidad(max(_interpretar_numero(precio)), [t]) else ""
+        faltan.append(f"precio USD {precio}{por_unidad}")
     pesos = {(n, u) for n, u in _PESO_CON_UNIDAD.findall(t)}
     if producto.get("peso_kg") is None and len(pesos) == 1:
         n, unidad = pesos.pop()
         kg = float(n.replace(",", ".")) * _factor_a_kg(unidad)
         faltan.append(f"peso {n} {unidad}" + (" por unidad" if peso_dicho_por_unidad(kg, [texto]) else ""))
     return faltan
-
-
-def validar_datos_parciales(
-    args: dict, textos_cliente: Iterable[str], pesos_referenciales: Iterable[float] = ()
-) -> Union[Tuple[list, Optional[float]], str]:
-    """Valida un pedido incompleto (para el borrador): cada dato que venga se ancla al texto del
-    cliente con las mismas reglas que al cotizar; los que falten quedan en None.
-
-    Devuelve (líneas, peso_total_kg o None) o el motivo del rechazo.
-    """
-    textos = list(textos_cliente)
-    pesos_ref = list(pesos_referenciales)
-    brutos = args.get("productos")
-    if not isinstance(brutos, list) or not 1 <= len(brutos) <= MAX_PRODUCTOS:
-        return f"Pasa entre 1 y {MAX_PRODUCTOS} productos en la lista 'productos'."
-    numeros = numeros_en_texto(textos)
-    peso_total = _a_numero(args.get("peso_total_kg"))
-    if args.get("peso_total_kg") is not None:
-        if peso_total is None or peso_total <= 0:
-            return "El peso total debe ser un número mayor a cero, en kg."
-        if not any(_cerca(peso_total, n * f) for n in numeros for f in _FACTORES_A_KG) and \
-                not any(_cerca(peso_total, p) for p in pesos_ref):
-            return f"El peso total {peso_total} kg no aparece en los mensajes del cliente."
-
-    salida = []
-    for i, b in enumerate(brutos, 1):
-        if not isinstance(b, dict):
-            return "Cada producto debe ser un objeto."
-        etiqueta = f"Producto {i}" + (f" ({b.get('producto')})" if b.get("producto") else "")
-        legado = {"valor_producto_usd": b.get("precio_unitario_usd"), "cantidad": b.get("cantidad"),
-                  "tax_tienda_usd": b.get("tax_tienda_usd"), "sin_tax": b.get("sin_tax")}
-        if b.get("sin_tax") is True and es_tienda_tax_free(b.get("tienda"), textos):
-            legado["sin_tax"] = None
-        sin_tax = sin_tax_dicho(b.get("producto"), textos, len(brutos) == 1)
-        if sin_tax:
-            legado["sin_tax"] = None
-        cantidad = validar_cantidad(legado, textos)
-        if isinstance(cantidad, str):
-            return f"{etiqueta}: {cantidad}"
-        precio = None
-        tax_dicho = validar_tax_tienda(legado, textos) if b.get("tax_tienda_usd") else None
-        bases = _bases_desde_total(tax_dicho, cantidad, textos) if isinstance(tax_dicho, float) else []
-        if b.get("precio_unitario_usd") is not None:
-            precio = _a_numero(b.get("precio_unitario_usd"))
-            if precio is None or precio <= 0:
-                return f"{etiqueta}: el precio debe ser un número mayor a cero."
-            if not any(_cerca(precio, n) for n in numeros) and not any(_cerca(precio, d) for d in bases):
-                return f"{etiqueta}: el precio {precio} USD no aparece en los mensajes del cliente. No lo supongas."
-        peso = None
-        if b.get("peso_kg") is not None:
-            peso = _a_numero(b.get("peso_kg"))
-            if peso is None or peso <= 0:
-                return f"{etiqueta}: el peso debe ser un número mayor a cero."
-            del_cliente = any(_cerca(peso, n * f * v) for n in numeros for f in _FACTORES_A_KG
-                              for v in {1, cantidad})
-            if not (del_cliente or any(_cerca(peso, p) for p in pesos_ref)):
-                return f"{etiqueta}: el peso {peso} kg no aparece en los mensajes del cliente ni en el catálogo."
-            if cantidad > 1 and peso_dicho_por_unidad(peso, textos):
-                peso = round(peso * cantidad, 4)
-        tax = validar_tax_tienda(legado, textos) if precio is not None else None
-        if isinstance(tax, str):
-            return f"{etiqueta}: {tax}"
-        tax_free = es_tienda_tax_free(b.get("tienda"), textos) and not (isinstance(tax, float) and tax > 0)
-        tax_cero = sin_tax and not tax_free and not tax and precio is not None
-        if (tax_free and precio is not None) or tax_cero:
-            tax = 0.0
-        salida.append({"producto": (str(b.get("producto") or "").strip()[:40] or None),
-                       "tienda": (str(b.get("tienda") or "").strip()[:30] or None),
-                       "precio_unitario": precio, "cantidad": cantidad, "peso_kg": peso, "tax": tax,
-                       "tax_free": tax_free, **({"tax_cero": True} if tax_cero else {})})
-    return salida, peso_total
 
 
 # Nombre dicho dentro de una frase, en cualquier mensaje ("Hola, me llamo Ana y quiero cotizar")
@@ -876,19 +959,15 @@ def validar_cambio_pedido(cambio: dict, textos: Iterable[str]) -> Union[dict, st
             cantidad = salida.get("cantidad") or 1
             if cantidad > 1 and peso_dicho_por_unidad(valor / cantidad, textos):
                 valor = round(valor / cantidad, 4)  # el LLM ya lo multiplicó
-            dichos = [float(n.replace(",", ".")) * _factor_a_kg(u)
-                      for n, u in _PESO_CON_UNIDAD.findall(_sin_tildes(" ".join(textos).lower()))]
+            dichos = pesos_explicitos(textos)
             esta = dicho(valor, textos) or any(_cerca(valor, d) for d in dichos)
         else:
             esta = dicho(valor, textos)
         if not esta:
             return f"{campo}={valor:g} no aparece en el mensaje del cliente: pasa el número tal como lo dijo, sin multiplicarlo."
         salida[clave] = valor
-        base = str(cambio.get(f"{clave}_es") or "").lower()
-        if base in ("unidad", "total"):
-            salida[f"{clave}_es"] = base
-    if salida.get("peso") and peso_dicho_por_unidad(salida["peso"], textos):
-        salida["peso_es"] = "unidad"
+        por_unidad = peso_dicho_por_unidad(valor, textos) if peso else precio_por_unidad(valor, textos)
+        salida[f"{clave}_es"] = "unidad" if por_unidad else "total"
     if cambio.get("tax_usd") is not None:
         tax = _a_numero(cambio["tax_usd"])
         if tax is None or tax < 0:

@@ -9,12 +9,16 @@ de evaluación, así WhatsApp y la API usan la misma fuente.
 Solo guarda datos ya validados contra el texto del cliente (validaciones.py): nada inventado.
 """
 
+import copy
 import re
+import unicodedata
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional
 
 from database import ahora, guardar_borrador, obtener_borrador
-from validaciones import dicho, peso_dicho_por_unidad, precio_derivado, tax_cero_dicho, tax_incluido_dicho
+from product_catalog import buscar_peso_producto
+from validaciones import (dicho, peso_dicho_por_unidad, pesos_explicitos, precio_derivado,
+                          tax_cero_dicho, tax_incluido_dicho, textos_de_linea)
 
 # Estados del TAX de tienda (guía §2.6)
 TAX_CONFIRMADO = "confirmado"            # el cliente dijo el monto
@@ -43,6 +47,8 @@ def estado_tax(bruto: Dict, tax_validado: Optional[float]) -> str:
 
 def _bases(item: Dict, peso: Optional[float], textos) -> Dict:
     """Si el cliente dio el precio y el peso por unidad o en total (para multiplicar bien al cambiar la cantidad)."""
+    if "base_precio" in item and "base_peso" in item:
+        return {"base_precio": item["base_precio"], "base_peso": item["base_peso"]}
     cantidad, precio = item.get("cantidad") or 1, item.get("precio_unitario")
     textos = list(textos)
     base_precio = base_peso = "unidad"
@@ -52,14 +58,14 @@ def _bases(item: Dict, peso: Optional[float], textos) -> Dict:
         if peso is not None and not peso_dicho_por_unidad(peso / cantidad, textos) and (
                 dicho(peso, textos, peso=True) or not dicho(peso / cantidad, textos, peso=True)):
             base_peso = "total"
-    return {"base_precio": base_precio, "base_peso": base_peso}
+    return {"base_precio": item.get("base_precio", base_precio), "base_peso": item.get("base_peso", base_peso)}
 
 
 def _linea(i: int, item: Dict, bruto: Dict, pesos_catalogo=(), peso_total: Optional[float] = None,
            textos=()) -> Dict:
     tax = item.get("tax")
-    estado = estado_tax(bruto, tax) if item.get("precio_unitario") is not None else TAX_DESCONOCIDO
-    if item.get("tax_free") and item.get("precio_unitario") is not None:
+    estado = estado_tax(bruto, tax)
+    if item.get("tax_free"):
         estado = TAX_FREE
     if item.get("tax_cero"):  # "sin TAX": la tienda no lo cobra
         estado = TAX_CERO
@@ -76,6 +82,12 @@ def _linea(i: int, item: Dict, bruto: Dict, pesos_catalogo=(), peso_total: Optio
         origen = "catalogo" if any(abs(peso - p) < 1e-9 for p in pesos_catalogo) else "cliente"
     else:
         origen = "peso_total" if peso_total is not None else None
+        if peso_total is None and item.get("producto"):
+            ref = buscar_peso_producto(item["producto"])
+            if ref:
+                peso = round(ref["peso_kg"] * (item.get("cantidad") or 1), 4)
+                origen = "catalogo"
+                item = {**item, "base_peso": "unidad", "origen_peso": origen}
     return {
         "id": f"P{i}",
         "producto": item.get("producto"),
@@ -93,7 +105,7 @@ def _linea(i: int, item: Dict, bruto: Dict, pesos_catalogo=(), peso_total: Optio
                               float(bruto["tax_tienda_usd"]) if estado == TAX_INCLUIDO_DESGLOSADO else
                               (0.0 if tax == 0 or estado == TAX_FREE else None))},
         "peso_kg": peso,
-        "origen_peso": origen,
+        "origen_peso": item.get("origen_peso", origen),
         **_bases(item, peso, textos),
     }
 
@@ -107,22 +119,118 @@ def pendientes_de(lineas: List[Dict], peso_total: Optional[float]) -> List[str]:
             faltan.append(f"{linea['id']}: nombre del producto")
         if linea["precio_unitario_usd"] is None:
             faltan.append(f"{nombre}: precio en USD")
-        if linea["peso_kg"] is None and peso_total is None:
+        if linea["producto"] and linea["peso_kg"] is None and peso_total is None:
             faltan.append(f"{nombre}: peso en kg")
     return faltan
+
+
+def texto_faltantes(lineas: List[Dict]) -> str:
+    """Una sola pregunta por los datos que siguen pendientes del pedido."""
+    sin_nombre = [i for i, l in enumerate(lineas, 1) if not l["producto"]]
+    sin_precio = [l for l in lineas if l["producto"] and l["precio_unitario_usd"] is None]
+    if not sin_nombre and not sin_precio:
+        return ""
+    if sin_nombre and not sin_precio and len(lineas) == 1:
+        if lineas[0]["precio_unitario_usd"] is not None:
+            return "¿Qué producto deseas cotizar? 😊"
+        return "¿Qué producto deseas cotizar y cuál es su precio en USD? 😊"
+    inicio = "¡Ya casi tenemos tu cotización! 😊"
+    regla = "Si el precio es por unidad, agrega «por unidad»."
+    if len(sin_precio) == 1 and not sin_nombre:
+        nombre = sin_precio[0]["producto"]
+        articulo = f"del {nombre}" if re.match(r"(?:iphone|ipad|celular|reloj)\b", nombre, re.I) else f"de «{nombre}»"
+        return (f"{inicio}\n\n¿Cuál es el precio {articulo} en USD?\n{regla}\n\n"
+                "*Ejemplo*\nUSD 600 por unidad")
+    partes = [inicio]
+    for i in sin_nombre:
+        pedido = "nombre y precio en USD" if lineas[i - 1]["precio_unitario_usd"] is None else "nombre del producto"
+        partes.append(f"Línea {i}: {pedido}.")
+    if sin_precio:
+        partes.append("Solo me faltan los precios en USD de los siguientes productos." if not sin_nombre else
+                      "También me faltan los precios en USD de estos productos.")
+        for i, linea in enumerate(sin_precio, 1):
+            n = linea["cantidad"]
+            partes.append(f"{i}. {linea['producto']} ({n} {'unidad' if n == 1 else 'unidades'})")
+    partes.append(f"\nEscribe un producto por línea. {regla}")
+    if sin_precio:
+        partes.append("\n*Ejemplo*")
+        partes.extend(f"{l['producto']}, {valor}" for l, valor in zip(sin_precio, ("USD 600 por unidad", "USD 120")))
+    return "\n".join(partes)
 
 
 def construir(items: List[Dict], brutos: List[Dict], peso_total: Optional[float],
               pesos_catalogo=(), textos=()) -> Dict:
     """Borrador a partir de las líneas validadas (mismo orden que `brutos`, lo que pasó el LLM)."""
-    lineas = [_linea(i, item, brutos[i - 1] if i - 1 < len(brutos) and isinstance(brutos[i - 1], dict) else {},
-                     pesos_catalogo, peso_total, textos)
-              for i, item in enumerate(items, 1)]
+    lineas = []
+    for i, item in enumerate(items, 1):
+        bruto = brutos[i - 1] if i <= len(brutos) and isinstance(brutos[i - 1], dict) else {}
+        propios = textos_de_linea(bruto, textos, brutos, i - 1)
+        lineas.append(_linea(i, item, bruto, pesos_catalogo, peso_total, propios))
     return {"lineas": lineas, "peso_total_kg": peso_total, "pendientes": pendientes_de(lineas, peso_total)}
 
 
 def _clave(producto: Optional[str]) -> str:
-    return " ".join((producto or "").lower().split())
+    nombre = unicodedata.normalize("NFD", (producto or "").casefold())
+    return " ".join("".join(c for c in nombre if not unicodedata.combining(c)).split())
+
+
+def _completar_linea(previa: Dict, nueva: Dict, peso_total: Optional[float]) -> Dict:
+    """Integra una respuesta parcial sin perder cantidades, tienda o pesos reales."""
+    linea = dict(previa)
+    if not linea.get("producto"):
+        linea["producto"] = nueva.get("producto")
+    n = linea["cantidad"]
+    if nueva["precio_unitario_usd"] is not None:
+        precio = nueva["precio_unitario_usd"]
+        if nueva["base_precio"] == "total":
+            precio = round(precio * nueva["cantidad"] / n, 6)
+        linea.update(precio_unitario_usd=precio, base_precio=nueva["base_precio"],
+                     origen_precio=nueva["origen_precio"])
+    if nueva["tienda"]:
+        linea["tienda"] = nueva["tienda"]
+    if nueva["tax"]["estado"] != TAX_DESCONOCIDO or nueva["tienda"] and nueva["tienda"] != previa["tienda"]:
+        linea.update(tax=nueva["tax"], tipo_precio=nueva["tipo_precio"])
+    if nueva["origen_peso"] == "cliente":
+        kg = nueva["peso_kg"]
+        if nueva["base_peso"] == "unidad":
+            kg = round(kg * n / nueva["cantidad"], 4)
+        linea.update(peso_kg=kg, origen_peso="cliente", base_peso=nueva["base_peso"])
+    elif linea["origen_peso"] != "cliente":
+        if peso_total is not None:
+            linea.update(peso_kg=None, origen_peso="peso_total", base_peso="total")
+        elif linea["producto"]:
+            ref = buscar_peso_producto(linea["producto"])
+            if ref:
+                linea.update(peso_kg=round(ref["peso_kg"] * n, 4), origen_peso="catalogo", base_peso="unidad")
+    return linea
+
+
+def fusionar(anterior: Optional[Dict], recibido: Dict) -> Dict:
+    """Completa un borrador pendiente con nuevas líneas ya validadas, sin escribir en la BD."""
+    if not anterior or not anterior.get("lineas"):
+        return recibido
+    lineas = list(anterior["lineas"])
+    total = recibido.get("peso_total_kg")
+    if total is None:
+        total = anterior.get("peso_total_kg")
+    libres = set(range(len(lineas)))
+    for nueva in recibido["lineas"]:
+        nombre = _clave(nueva.get("producto"))
+        indices = [i for i in libres if nombre and _clave(lineas[i]["producto"]) == nombre]
+        if len(indices) > 1 and nueva["tienda"]:
+            indices = [i for i in indices if _clave(lineas[i]["tienda"]) == _clave(nueva["tienda"])]
+        if not indices and nombre:
+            indices = [i for i in libres if not lineas[i]["producto"]]
+        if not nombre:
+            indices = [i for i in libres if lineas[i]["precio_unitario_usd"] is None]
+        if len(indices) == 1:
+            i = indices[0]
+            libres.remove(i)
+            lineas[i] = _completar_linea(lineas[i], nueva, total)
+        elif nombre and not indices:
+            lineas.append(dict(nueva))
+    _ids_estables(lineas, anterior["lineas"])
+    return {"lineas": lineas, "peso_total_kg": total, "pendientes": pendientes_de(lineas, total)}
 
 
 def _ids_estables(lineas: List[Dict], anteriores: List[Dict]) -> None:
@@ -130,7 +238,7 @@ def _ids_estables(lineas: List[Dict], anteriores: List[Dict]) -> None:
     previos = {_clave(l.get("producto")): l["id"] for l in anteriores if l.get("producto")}
     # Primero, las que ya traen su id de siempre (dos productos con el mismo nombre no se intercambian)
     mismos = {(l.get("id"), _clave(l.get("producto"))) for l in anteriores}
-    fijas = [l for l in lineas if (l.get("id"), _clave(l.get("producto"))) in mismos]
+    fijas = [l for l in lineas if (l.get("id"), _clave(l.get("producto"))) in mismos or (l.get("id"), "") in mismos]
     usados = {l["id"] for l in fijas}
     siguiente = max([int(l["id"][1:]) for l in anteriores if str(l.get("id", "")).startswith("P")] or [0]) + 1
     for linea in lineas:
@@ -146,7 +254,7 @@ def _ids_estables(lineas: List[Dict], anteriores: List[Dict]) -> None:
 
 
 _CAMPOS_CONVERSACION = ("edicion", "anteriores", "numero", "paso_a_paso", "aviso_tax_free", "desde", "compra")
-MAX_ANTERIORES = 9  # se eligen por número, de un dígito
+_MAX_TITULOS_LLM = 4  # El historial del asesor se guarda íntegro. El modelo recibe referencias breves.
 
 
 def fijar(chat_id: str, **campos) -> Dict:
@@ -170,19 +278,39 @@ def descartar_edicion_vencida(chat_id: str):
 def cotizado(borrador: Optional[Dict]) -> bool:
     """Hay una cotización emitida con productos: se puede ampliar, modificar o continuar."""
     b = borrador or {}
-    return bool(b.get("lineas")) and bool((b.get("ultima_cotizacion") or {}).get("total_usd"))
+    return bool(b.get("lineas")) and _emitida(b.get("ultima_cotizacion"))
+
+
+def _emitida(cotizacion: Optional[Dict]) -> bool:
+    return bool(cotizacion and cotizacion.get("total_usd") and cotizacion.get("aceptada", True))
+
+
+def cotizaciones_emitidas(b: Optional[Dict]) -> List[Dict]:
+    """Última proforma válida de cada número, incluidas las anteriores al nuevo esquema.
+
+    El borrador puede tener cambios todavía sin calcular. Para cada proforma se
+    utiliza la copia de las líneas que generó su importe, nunca una edición a medias.
+    """
+    if not b:
+        return []
+    por_numero = {}
+    for anterior in b.get("anteriores") or []:
+        if _emitida(anterior) and anterior.get("numero"):
+            numero = int(anterior["numero"])
+            por_numero[numero] = {**anterior, "numero": numero}
+    actual = b.get("ultima_cotizacion") or {}
+    if _emitida(actual):
+        numero = int(b.get("numero") or actual.get("numero") or 1)
+        por_numero[numero] = {
+            **actual, "numero": numero, "fecha": actual.get("fecha") or b.get("actualizado_at", ""),
+            "lineas": actual.get("lineas") or b.get("lineas") or [],
+            "peso_total_kg": actual.get("peso_total_kg", b.get("peso_total_kg")),
+        }
+    return [por_numero[n] for n in sorted(por_numero)]
 
 
 def _archivadas(b: Dict) -> List[Dict]:
-    """Cotizaciones anteriores más la actual, si llegó a emitirse (tal como se emitió)."""
-    anteriores = list(b.get("anteriores") or [])
-    ultima = b.get("ultima_cotizacion") or {}
-    if cotizado(b):
-        anteriores = [c for c in anteriores if c["numero"] != (b.get("numero") or 1)] + [{
-            "numero": b.get("numero") or 1, "fecha": ultima.get("fecha") or b.get("actualizado_at", ""),
-            "total_usd": ultima.get("total_usd"), "lineas": ultima.get("lineas") or b["lineas"],
-            "peso_total_kg": ultima.get("peso_total_kg", b.get("peso_total_kg"))}]
-    return anteriores[-MAX_ANTERIORES:]
+    return cotizaciones_emitidas(b)
 
 
 def retomar(chat_id: str, numero: int) -> Optional[Dict]:
@@ -192,8 +320,9 @@ def retomar(chat_id: str, numero: int) -> Optional[Dict]:
     elegida = next((c for c in archivadas if c["numero"] == numero), None)
     if not elegida:
         return None
-    datos = {"lineas": elegida["lineas"], "peso_total_kg": elegida.get("peso_total_kg"), "pendientes": [],
-             "condiciones": {}, "envio_provincia": None, "ultima_cotizacion": None, "numero": numero,
+    datos = {"lineas": copy.deepcopy(elegida["lineas"]), "peso_total_kg": elegida.get("peso_total_kg"), "pendientes": [],
+             "condiciones": {}, "envio_provincia": None, "numero": numero,
+             "ultima_cotizacion": {**elegida, "aceptada": True, "error": None},
              "anteriores": [c for c in archivadas if c["numero"] != numero],
              "actualizado_at": ahora().strftime("%Y-%m-%d %H:%M:%S")}
     guardar_borrador(chat_id, datos)
@@ -206,14 +335,40 @@ def guardar(chat_id: str, borrador: Dict, cotizacion: Optional[Dict] = None) -> 
     if borrador.get("lineas") is not anterior.get("lineas") and anterior.get("lineas"):
         _ids_estables(borrador["lineas"], anterior["lineas"])
         borrador = {**borrador, "pendientes": pendientes_de(borrador["lineas"], borrador.get("peso_total_kg"))}
-    datos = {**borrador, "actualizado_at": ahora().strftime("%Y-%m-%d %H:%M:%S"),
-             "ultima_cotizacion": cotizacion if cotizacion is not None else anterior.get("ultima_cotizacion"),
+    fecha = ahora().strftime("%Y-%m-%d %H:%M:%S")
+    numero = int(borrador.get("numero") or anterior.get("numero") or 1)
+    previa = anterior.get("ultima_cotizacion") or {}
+    if _emitida(previa) and not previa.get("lineas"):
+        # Registros previos a la copia del pedido dentro de la proforma.
+        previa = {**previa, "lineas": anterior.get("lineas", []), "peso_total_kg": anterior.get("peso_total_kg")}
+    ultima = borrador.get("ultima_cotizacion") or previa or None
+    intento = anterior.get("ultimo_intento")
+    if cotizacion is not None:
+        if _emitida(cotizacion):
+            ultima = {"fecha": fecha, "lineas": borrador["lineas"], "peso_total_kg": borrador.get("peso_total_kg"),
+                      **cotizacion, "numero": numero}
+            # Al retomar sin modificar, conservar el archivo de la misma proforma.
+            if (_emitida(previa) and (anterior.get("numero") or 1) == numero and
+                    all(ultima.get(k) == previa.get(k) for k in ("lineas", "peso_total_kg", "total_usd"))):
+                for campo in ("desglose", "archivo_pdf"):
+                    if previa.get(campo) and not ultima.get(campo):
+                        ultima[campo] = previa[campo]
+            ultima = copy.deepcopy(ultima)
+            intento = None
+        else:
+            # El motor puede rechazar el cálculo o dejarlo en espera. No eliminar
+            # la última emisión ni atribuirle los datos del intento incompleto.
+            ultima = previa if _emitida(previa) else cotizacion
+            intento = cotizacion if _emitida(previa) else None
+    datos = {**borrador, "actualizado_at": fecha,
+             "ultima_cotizacion": ultima, "ultimo_intento": intento,
              # Condiciones de admisión conocidas (p. ej. el cliente dijo que el producto es usado)
              "condiciones": borrador.get("condiciones") or anterior.get("condiciones") or {},
              # Datos del envío a provincia: se conservan al recotizar o corregir el pedido
              "envio_provincia": borrador.get("envio_provincia", anterior.get("envio_provincia")),
              # Edición en curso, cotizaciones anteriores del chat y avisos ya enviados (Globex, 21/12)
              **{k: borrador.get(k, anterior.get(k)) for k in _CAMPOS_CONVERSACION}}
+    datos["numero"] = numero
     guardar_borrador(chat_id, datos)
     return datos
 
@@ -228,7 +383,7 @@ def reiniciar(chat_id: str):
                                "anteriores": anteriores, "numero": numero,
                                # Los mensajes de antes son de otro pedido: no entran al contexto de este (MEJ-08)
                                "desde": ahora().strftime("%Y-%m-%d %H:%M:%S.%f"),
-                               "actualizado_at": ahora().strftime("%Y-%m-%d %H:%M:%S")})
+                               "actualizado_at": ahora().strftime("%Y-%m-%d %H:%M:%S")}, reiniciar=True)
 
 
 def registrar_intento(chat_id: str, cotizacion: Dict):
@@ -239,20 +394,22 @@ def registrar_intento(chat_id: str, cotizacion: Dict):
     guardar(chat_id, anterior, cotizacion)
 
 
-_PESO_EN_TEXTO = re.compile(r"(\d+(?:[.,]\d+)?)\s*(?:kg|kilos?|kilogramos?)(?![a-z])", re.IGNORECASE)
-
-
 def completar_con_mensaje(chat_id: str, texto: str):
     """Si el último mensaje trae el único peso que faltaba ("Pesa 0,53 kg. Quiero un asesor"), lo
     registra: el LLM a veces deriva sin guardarlo y el resumen pedía un dato ya dado (VCHAT007)."""
     datos = obtener_borrador(chat_id)
     if not datos or not vigente(datos) or datos.get("peso_total_kg") is not None:
         return
-    sin_peso = [l for l in datos.get("lineas", []) if l.get("peso_kg") is None]
-    pesos = _PESO_EN_TEXTO.findall(texto or "")
+    sin_peso = [l for l in datos.get("lineas", []) if l.get("peso_kg") is None or l.get("origen_peso") == "catalogo"]
+    pesos = pesos_explicitos([texto or ""])
     if len(sin_peso) == 1 and len(pesos) == 1:
-        sin_peso[0]["peso_kg"] = float(pesos[0].replace(",", "."))
-        sin_peso[0]["origen_peso"] = "cliente"
+        peso = pesos[0]
+        if peso <= 0:
+            return
+        linea = sin_peso[0]
+        por_unidad = peso_dicho_por_unidad(peso, [texto])
+        linea.update(peso_kg=round(peso * linea["cantidad"], 4) if por_unidad else peso,
+                     origen_peso="cliente", base_peso="unidad" if por_unidad else "total")
         guardar(chat_id, {**datos, "pendientes": pendientes_de(datos["lineas"], None)})
 
 
@@ -336,7 +493,7 @@ def vigente(borrador: Optional[Dict]) -> bool:
 
 _MODO_PARA_LLM = {
     "agregar": "El cliente está AGREGANDO productos: pasa en 'productos' SOLO los nuevos (el sistema conserva los "
-               "demás). Si falta un dato de los nuevos, pídelo una sola vez.",
+               "demás). Si falta el producto o su precio, solicítalo una sola vez.",
     "elegir": "El cliente está eligiendo qué producto modificar o eliminar: usa 'editar_pedido'.",
     "modificar": "El cliente está corrigiendo los productos {numeros}: pasa sus cambios a 'editar_pedido'.",
     "confirmar_eliminar": "Se le preguntó si retira un producto y aún no confirma.",
@@ -363,11 +520,10 @@ def bloque_para_llm(borrador: Optional[Dict]) -> str:
             if cotizado(b):
                 texto += ("\nYa está cotizado. Para corregir, quitar unidades o eliminar un producto usa "
                           "'editar_pedido' con su N.º y SOLO lo que cambia (nunca 'calcular_cotizacion'). Para agregar "
-                          "productos distintos, llama a 'calcular_cotizacion' con la lista completa.")
+                          "productos distintos, llama a 'calcular_cotizacion' con solo los nuevos.")
             else:
-                texto += ("\nPara agregar, quitar o corregir un producto, vuelve a pasar la lista COMPLETA con ese "
-                          "cambio y los demás datos tal cual (corregir no es agregar otra línea; agregar no reemplaza "
-                          "a los demás).")
+                texto += ("\nPara completar un pedido, pasa el nombre del artículo y únicamente los datos recibidos. "
+                          "Se conservarán los demás productos. Pide solo nombre o precio si faltan.")
             texto += (" Si el cliente pasa a otro tema o a un producto nuevo sin relación, no arrastres este pedido.")
         edicion = b.get("edicion") or {}
         modo = _MODO_PARA_LLM.get(edicion.get("modo"))
@@ -384,11 +540,13 @@ def bloque_para_llm(borrador: Optional[Dict]) -> str:
                       "(si es a provincia, a 'registrar_envio_provincia'). Si pregunta algo, respóndelo primero.")
         if b.get("paso_a_paso"):
             texto += ("\n\nEl cliente no entendió el formato: guíalo paso a paso. Pide UN solo dato por mensaje, con "
-                      "palabras simples, en este orden y saltando lo que ya dio: producto, tienda, cantidad, precio en "
-                      "USD, peso en kg. Antes de cada pregunta llama a 'registrar_datos_pedido'.")
-    if b.get("anteriores"):
-        texto += ("\n\nCOTIZACIONES ANTERIORES del cliente, que NO son parte del pedido actual (si pide volver a una, llama a 'retomar_cotizacion'):\n- "
-                  + "\n- ".join(f"N.º {c['numero']}, {c.get('fecha', '')[:16]}: "
-                                + ", ".join(l.get("producto") or "producto" for l in c["lineas"])
-                                for c in b["anteriores"]))
+                      "palabras simples y saltando lo que ya dio: producto y precio en USD. El peso y la tienda "
+                      "son opcionales. Antes de cada pregunta llama a 'registrar_datos_pedido'.")
+    anteriores = b.get("anteriores") or []
+    if anteriores:
+        texto += (f"\n\nCOTIZACIONES ANTERIORES ({len(anteriores)}), separadas del pedido actual. "
+                  "Si pide volver a una, llama a 'retomar_cotizacion' con su número. Últimas referencias:")
+        for c in anteriores[-_MAX_TITULOS_LLM:]:
+            productos = ", ".join(l.get("producto") or "producto" for l in c.get("lineas", []))
+            texto += f"\n- N.º {c['numero']}, {(c.get('fecha') or '')[:16]}: {productos[:80]}"
     return texto

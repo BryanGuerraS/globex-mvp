@@ -50,7 +50,7 @@ class GlobexPricingEngine:
         cls, valor_producto: float, tax_tienda: Optional[float] = None, cantidad: int = 1
     ) -> bool:
         """True si la boleta (producto + TAX) supera el límite del cálculo automático."""
-        valor = _dec(valor_producto) * _dec(cantidad)
+        valor = _centavos(_dec(valor_producto) * _dec(cantidad))
         return valor + cls._tax(valor, tax_tienda) > _dec(cls.LIMITE_COTIZACION_AUTOMATICA)
 
     @classmethod
@@ -73,7 +73,7 @@ class GlobexPricingEngine:
         if int(cantidad) != cantidad or cantidad < 1:
             raise ValueError("La cantidad debe ser un entero mayor o igual a 1.")
         cantidad = int(cantidad)
-        valor = unitario * cantidad
+        valor = _centavos(unitario * cantidad)
         if tax_tienda is not None and _dec(tax_tienda) < 0:
             raise ValueError("El TAX de la tienda no puede ser negativo.")
 
@@ -131,7 +131,8 @@ class GlobexPricingEngine:
                 raise ValueError("El TAX de la tienda no puede ser negativo.")
             if p.get("peso_kg") is not None and _dec(p["peso_kg"]) <= 0:
                 raise ValueError("El peso de cada producto debe ser mayor a cero.")
-            valor = unitario * int(cantidad)
+            # Al repartir un importe total (p. ej., 2 000 ÷ 3), el residuo no altera el tope ni los tributos.
+            valor = _centavos(unitario * int(cantidad))
             tax = cls._tax(valor, tax_dado)
             lineas.append({"p": p, "cantidad": int(cantidad), "valor": valor, "tax": tax, "total": valor + tax})
         return lineas
@@ -209,9 +210,9 @@ class GlobexPricingEngine:
 
     @staticmethod
     def detalle_tax(calculo: Dict[str, float]) -> str:
-        """Aclaración del TAX: estimado 7 %, tax free, incluido, o ninguna si lo indicó el cliente."""
+        """Aclaración del TAX si se estimó o el cliente lo incluyó en el precio."""
         if calculo.get("tax_free") and len(calculo.get("productos") or []) <= 1:
-            return "tax free Amazon/eBay"
+            return ""
         if calculo.get("tax_cero"):
             return "sin TAX, según lo que indicaste"
         if calculo.get("tax_estimado", True):
@@ -276,7 +277,7 @@ class GlobexPricingEngine:
         precio = (f"{p['cantidad']} × USD {p['precio_unitario']:,.2f}" if p["cantidad"] > 1
                   else f"USD {p['valor']:,.2f}")
         if p.get("tax_free"):
-            tax = " · tax free"
+            tax = " + TAX USD 0.00"
         elif p.get("tax_cero"):
             tax = " · sin TAX"
         elif p["tax_estimado"]:

@@ -100,10 +100,10 @@ def test_respuesta_normal_pasa(turno):
     assert [p["text"]["body"] for p in enviados if p.get("type") == "text"] == ["¿Cuánto pesa aproximadamente en kg? 📦"]
 
 
-def test_prompt_define_alcance_y_pregunta_de_peso_corta():
+def test_prompt_define_alcance_y_peso_opcional():
     prompt = main.SYSTEM_PROMPT
     assert "fuera_de_alcance" in prompt
-    assert 'con este texto exacto: "¿Cuánto pesa aproximadamente en kg? 📦"' in prompt
+    assert "Nunca pidas peso, marca, tienda, cantidad ni modelo" in prompt
     assert "fuera_de_alcance" in {t["function"]["name"] for t in main.TOOLS}
 
 

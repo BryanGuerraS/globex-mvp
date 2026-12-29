@@ -19,7 +19,7 @@ def _texto(t):
     return {"type": "text", "text": {"body": t}}
 
 
-# ---------- 7 y 8: menú con solo "Cotizar envío" y formato sin ejemplo ----------
+# ---------- 7 y 8: menú con solo "Cotizar envío" y formato con dos ejemplos ----------
 
 def test_menu_inicial_solo_con_cotizar_envio():
     assert main.BOTONES_MENU == [("cotizar", "Cotizar envío")]
@@ -28,10 +28,11 @@ def test_menu_inicial_solo_con_cotizar_envio():
 
 def test_formato_para_cotizar_pide_los_datos_con_dos_ejemplos():
     f = main.TEXTO_FORMATO_COTIZAR
-    for dato in ("Producto", "Tienda", "Cantidad", "Precio en USD", "Peso en kg", "TAX de la tienda"):
+    for dato in ("Producto y cantidad", "Tienda", "Precio total en USD", "Peso en kg (opcional, colocar por unidad o total)"):
         assert dato in f
-    assert "por unidad o el total" in f and "1. Camiseta Nike" in f and "2. Audífonos Sony" in f
-    assert "TAX total USD 20" in f and "%" not in f  # el TAX va como importe, no como porcentaje
+    assert "iPhone 16, 2 unidades, Amazon, USD 1,200 en total" in f
+    assert "Audífonos Sony, 2 unidades, eBay, USD 120 por unidad, 0,50 kg en total" in f
+    assert "TAX" not in f and ".com" not in f
 
 
 # ---------- 12: "Cotizar otro" empieza un pedido nuevo al instante ----------
@@ -125,12 +126,12 @@ def test_la_tienda_tax_free_tiene_que_estar_en_el_texto_del_cliente():
     assert productos[0]["tax_free"] is False and productos[0]["tax"] is None
 
 
-def test_la_cotizacion_avisa_el_tax_free_antes(turno):  # noqa: F811
-    _, enviados = turno("PE.tf1", "Un monitor de Amazon de 150 dólares, 1 kg", [
+def test_la_cotizacion_aplica_la_exoneracion_sin_anuncio(turno):  # noqa: F811
+    _, enviados = turno("PE.tf1", "Monitor, 1 unidad, Amazon, USD 150 en total, 1 kg en total", [
         _respuesta(tool_calls=[_tool_call("c1", "calcular_cotizacion", {"productos": [
             {"producto": "monitor", "tienda": "Amazon", "precio_unitario_usd": 150, "peso_kg": 1}]})])])
     textos = _textos(enviados)
-    assert textos[0] == main.TEXTO_TAX_FREE  # antes de la proforma
+    assert all("tax free" not in t.lower() for t in textos)
     assert borrador.leer("PE.tf1")["lineas"][0]["tax"]["estado"] == borrador.TAX_FREE
 
 
@@ -268,7 +269,7 @@ def test_continuar_la_compra_da_pasos_y_direccion_sin_llm(webhook):
         assert r.json()["status"] == "purchase_steps_sent"
         nuevos = [p for p in enviados[antes:] if p.get("type") in ("text", "interactive")]
         assert "4 pasos" in nuevos[0]["text"]["body"]
-        assert "7270 NW 35th Terrace" in nuevos[1]["interactive"]["body"]["text"]
+        assert "7270 NW 35th Terrace" not in nuevos[1]["interactive"]["body"]["text"]
         ids = [b["reply"]["id"] for b in nuevos[1]["interactive"]["action"]["buttons"]]
         assert ids == ["cotizar", "asesor"]  # sin cotización previa no hay nada que agregar ni modificar
         assert [p["image"]["caption"] for p in enviados[antes:] if p.get("type") == "image"] == \
@@ -299,15 +300,10 @@ def test_derivacion_de_un_reclamo_va_sin_emojis(turno):
     assert "asesor" in texto and main.contar_emojis(texto) == 0
 
 
-def test_pregunta_y_falta_el_peso_no_usa_el_atajo():
-    """CAM-14 (21/12): 'tablet de Walmart de USD 300. ¿Cuánto demora?' -> se responde la pregunta y el peso
-    se pide al final, en vez de pedir solo el peso."""
-    import json
-    import main
-    estado = {"pesos_referenciales": [], "candidatos_faq": [], "previas_del_bot": []}
-    texto = "Es para una tablet de Walmart de USD 300. ¿Cuánto demora en llegar?"
-    args = json.dumps({"productos": [{"producto": "tablet", "tienda": "Walmart", "precio_unitario_usd": 300,
-                                      "cantidad": 1}]})
-    resultado, final = main.ejecutar_herramienta("registrar_datos_pedido", args, "PE.prueba-cam14", texto,
-                                                 [texto], estado)
-    assert final is None and estado.get("pedir_peso_al_final")
+def test_plazos_y_cotizacion_con_peso_estimado(turno):  # noqa: F811
+    texto = "Tablet, 1 unidad, Walmart, USD 300 en total\n¿Cuánto demora en llegar?"
+    _, enviados = turno("PE.prueba-cam14", texto, [])
+    assert main.KB_GLOBEX["plazos_entrega"]["contenido"] in _textos(enviados)
+    assert any(p.get("type") == "image" for p in enviados)
+    assert borrador.leer("PE.prueba-cam14")["lineas"][0]["origen_peso"] == "catalogo"
+    assert "cuánto pesa" not in " ".join(_textos(enviados)).lower()

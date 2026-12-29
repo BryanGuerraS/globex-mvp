@@ -562,6 +562,17 @@ def panel_detalle(chat: Dict):
             if derivado:
                 st.caption(f"Derivado por Globix a las {derivado.strftime('%H:%M')} del {derivado.strftime('%d/%m')}")
             st.markdown(whatsapp_a_markdown(chat["resumen_caso"]))
+            for anterior in chat.get("proformas_anteriores", []):
+                numero = anterior["numero"]
+                if st.button(f"Ver PDF {numero} · {usd(anterior['total'])}", key=f"ver_{chat['chat_id']}_{numero}"):
+                    try:
+                        r = api.get(f"{BACKEND_URL}/api/download-pdf/{quote(chat['chat_id'], safe='')}?numero={numero}")
+                        if r.status_code != 200 or not r.content.startswith(b"%PDF"):
+                            raise ValueError()
+                        st.download_button("Descargar PDF", data=r.content, file_name=f"Proforma_Globex_{numero}.pdf",
+                                           mime="application/pdf", key=f"previa_{chat['chat_id']}_{numero}")
+                    except (ValueError, httpx.HTTPError):
+                        st.warning("Esta proforma ya no está disponible en el servidor.")
 
     with st.container(border=True):
         st.markdown("**Lead**")
@@ -1076,6 +1087,7 @@ def detalle_consola(c, mensajes):
     return dict(id=c["chat_id"], resumen=c.get("resumen_caso") or "", tipo=tipo_contacto(c),
                 paso=max(1, min(5, int(c.get("paso_happy_path") or 1))),
                 primera=texto_primera_atencion(c), derivado=c.get("derivado_at"),
+                anteriores=c.get("proformas_anteriores", []),
                 revision=estado_revision(c["chat_id"]) if c.get("cotizacion_total") else None,
                 historial=registros, imagenes=imagenes, error=mensajes is None)
 
@@ -1147,10 +1159,15 @@ def atender_evento(e, chats, usuario):
     valor = e.get("valor")
     aviso = "Cambio guardado"
     if accion == "descargar":
-        r = api.get(f"{BACKEND_URL}/api/download-pdf/{quote(cid, safe='')}")
+        url = f"{BACKEND_URL}/api/download-pdf/{quote(cid, safe='')}"
+        if valor:
+            if str(valor) not in {str(p["numero"]) for p in chat.get("proformas_anteriores", [])}:
+                raise ValueError("Actualiza la conversación para seleccionar la proforma.")
+            url += f"?numero={int(valor)}"
+        r = api.get(url)
         if r.status_code != 200 or not r.content.startswith(b"%PDF"):
             raise ValueError("La proforma no está disponible en el servidor.")
-        return {"pdf": b64encode(r.content).decode("ascii")}
+        return {"pdf": b64encode(r.content).decode("ascii"), "numero": int(valor) if valor else None}
     if accion == "mensaje" and isinstance(valor, str) and valor.strip():
         ok = enviar_mensaje(cid, valor.strip())
         aviso = "Mensaje enviado"

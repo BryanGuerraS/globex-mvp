@@ -1,8 +1,8 @@
 """Resumen del caso para el asesor cuando Globix deriva.
 
 Se arma con datos del sistema (no con el LLM): así no suma demora ni costo y
-no puede inventar nada. Incluye el motivo, el cliente, la última cotización
-(producto, precio, peso y total, tomados de la llamada al motor) y los últimos
+no puede inventar nada. Incluye el motivo, el cliente, cada cotización emitida
+con sus datos y su desglose, las correcciones pendientes y los últimos
 mensajes del cliente.
 """
 
@@ -10,7 +10,7 @@ import json
 import re
 from typing import Dict, List, Optional
 
-from borrador import vigente
+from borrador import cotizaciones_emitidas, vigente
 from database import obtener_borrador, obtener_chat, obtener_mensajes_chat, obtener_metricas_chat
 from pricing_engine import GlobexPricingEngine
 import envio_provincia
@@ -191,6 +191,65 @@ def _sin_ids(lineas: List[Dict]) -> List[Dict]:
     return [{k: v for k, v in l.items() if k != "id"} for l in lineas]
 
 
+def cambio_sin_emitir(datos: Optional[Dict]) -> bool:
+    """El cliente cambió el pedido y aún no hay una proforma para esos datos."""
+    b = datos or {}
+    emitida = b.get("ultima_cotizacion") or {}
+    return bool(emitida.get("lineas")) and (
+        _sin_ids(emitida["lineas"]) != _sin_ids(b.get("lineas", []))
+        or emitida.get("peso_total_kg") != b.get("peso_total_kg")
+    )
+
+
+def _detalle_pedido(items, peso_total, cantidad_pendiente=False, con_embalaje=False):
+    partes = []
+    for item in items:  # productos, cantidades y tiendas del pedido
+        texto = item["producto"] or "Producto"
+        if item["tienda"]:
+            texto += f" ({item['tienda']})"
+        if item["precio"] is not None:
+            derivado = (item.get("origen_precio") == "derivado" and item.get("tax_estado") == "confirmado"
+                        and item.get("tax_monto") is not None)
+            if derivado:  # el cliente dio el precio final con el TAX incluido: se muestra ese precio
+                final = item["precio"] + item["tax_monto"] / max(item["cantidad"], 1)
+                unidades = "cantidad por definir ×" if cantidad_pendiente else f"{item['cantidad']} ×"
+                texto += f" {unidades} USD {final:,.2f} (precio final, incluye TAX USD {item['tax_monto']:,.2f})"
+            elif cantidad_pendiente:  # no se asume una unidad que el cliente no confirmó (CHAT020)
+                texto += f" cantidad por definir × USD {item['precio']:,.2f} c/u"
+            else:
+                texto += f" {item['cantidad']} × USD {item['precio']:,.2f}"
+        if item["peso"] is not None:
+            texto += f", {item['peso']:g} kg" + (" con embalaje" if con_embalaje else "")
+            if item.get("origen_peso") == "catalogo":
+                texto += " (estimado de catálogo)"
+        # Estado del TAX: declarado por el cliente o estimado (guía §7.2)
+        if item.get("tax_estado") == "incluido_sin_desglose":
+            texto += " (TAX incluido)"
+        elif item.get("tax_estado") == "incluido_desglosado" and item.get("tax_monto") is not None:
+            texto += f" (incluye TAX USD {item['tax_monto']:,.2f})"
+        elif item.get("tax_estado") == "cero_confirmado":
+            texto += " (TAX 0 confirmado)"
+        elif (item.get("tax_estado") == "confirmado" and item.get("tax_monto") is not None
+              and item.get("origen_precio") != "derivado"):
+            texto += f" (TAX USD {item['tax_monto']:,.2f})"
+        partes.append(texto)
+    if peso_total is not None:
+        partes.append(f"peso total {float(peso_total):g} kg")
+    return ", ".join(partes)
+
+
+def _desglose(emitida: Dict) -> str:
+    # No recalcular con las tarifas de hoy una proforma ya emitida.
+    d = emitida.get("desglose")
+    if not d:
+        return ""
+    tramite = d["costo_envio"] - d["costo_flete"]
+    return (f"\n  • {emitida.get('fecha') or 'Emisión'} · {d['peso_kg']:g} kg en total · "
+            f"Productos USD {d['valor_producto']:,.2f} · TAX USD {d['tax_tienda']:,.2f} · "
+            f"Flete USD {d['costo_flete']:,.2f} · Trámite USD {tramite:,.2f} · "
+            f"Tributos USD {d['tributos_aprox']:,.2f}")
+
+
 def construir_resumen(chat_id: str, motivo: Optional[str], detalle: str = "") -> str:
     """Texto del resumen (formato WhatsApp: *negrita*), tal como lo ve el asesor en la consola.
 
@@ -199,10 +258,11 @@ def construir_resumen(chat_id: str, motivo: Optional[str], detalle: str = "") ->
     """
     chat = obtener_chat(chat_id) or {}
     nombre = chat.get("nombre_cliente") or "Aún no dio su nombre"
-    borrador = obtener_borrador(chat_id)
-    if borrador and not vigente(borrador):  # de una conversación anterior (más de 12 h)
-        borrador = None
-    cotizacion = None if borrador else _ultima_cotizacion(chat_id)
+    guardado = obtener_borrador(chat_id)
+    emitidas = cotizaciones_emitidas(guardado)
+    # Las 12 horas limitan el contexto del bot, no el historial del asesor.
+    borrador = guardado if vigente(guardado) else None
+    cotizacion = None if guardado else _ultima_cotizacion(chat_id)
     mensajes = _ultimos_mensajes_cliente(chat_id)
     items = _productos_del_borrador(borrador) if borrador else _productos_de(cotizacion)
     if borrador:  # para el peso total y los pendientes, el borrador hace de "cotización"
@@ -221,53 +281,52 @@ def construir_resumen(chat_id: str, motivo: Optional[str], detalle: str = "") ->
 
     cantidad_pendiente = _pendiente_dicho(_CANTIDAD_PENDIENTE, mensajes)
     con_embalaje = len(items) == 1 and any("con embalaje" in (m or "").lower() for m in mensajes)
-    if items or chat.get("cotizacion_total"):
-        partes = []
-        for item in items:  # productos, cantidades y tiendas del pedido
-            texto = item["producto"] or "Producto"
-            if item["tienda"]:
-                texto += f" ({item['tienda']})"
-            if item["precio"] is not None:
-                derivado = (item.get("origen_precio") == "derivado" and item.get("tax_estado") == "confirmado"
-                            and item.get("tax_monto") is not None)
-                if derivado:  # el cliente dio el precio final con el TAX incluido: se muestra ese precio
-                    final = item["precio"] + item["tax_monto"] / max(item["cantidad"], 1)
-                    unidades = "cantidad por definir ×" if cantidad_pendiente else f"{item['cantidad']} ×"
-                    texto += f" {unidades} USD {final:,.2f} (precio final, incluye TAX USD {item['tax_monto']:,.2f})"
-                elif cantidad_pendiente:  # no se asume una unidad que el cliente no confirmó (CHAT020)
-                    texto += f" cantidad por definir × USD {item['precio']:,.2f} c/u"
-                else:
-                    texto += f" {item['cantidad']} × USD {item['precio']:,.2f}"
-            if item["peso"] is not None:
-                texto += f", {item['peso']:g} kg" + (" con embalaje" if con_embalaje else "")
-                if item.get("origen_peso") == "catalogo":
-                    texto += " (estimado de catálogo)"
-            # Estado del TAX: declarado por el cliente o estimado (guía §7.2)
-            if item.get("tax_estado") == "incluido_sin_desglose":
-                texto += " (TAX incluido)"
-            elif item.get("tax_estado") == "incluido_desglosado" and item.get("tax_monto") is not None:
-                texto += f" (incluye TAX USD {item['tax_monto']:,.2f})"
-            elif item.get("tax_estado") == "cero_confirmado":
-                texto += " (TAX 0 confirmado)"
-            elif (item.get("tax_estado") == "confirmado" and item.get("tax_monto") is not None
-                  and item.get("origen_precio") != "derivado"):
-                texto += f" (TAX USD {item['tax_monto']:,.2f})"
-            partes.append(texto)
-        if cotizacion and cotizacion.get("peso_total_kg") is not None:
-            partes.append(f"peso total {float(cotizacion['peso_total_kg']):g} kg")
-        intento = (borrador or {}).get("ultima_cotizacion") or {}
-        # Una corrección posterior aún no cotizada no se mezcla con la cotización emitida (guía §7.1)
-        cambio = bool(intento.get("lineas")) and _sin_ids(intento["lineas"]) != _sin_ids(borrador.get("lineas", []))
-        if chat.get("cotizacion_total") and not cambio:
-            partes.append(f"total USD {chat['cotizacion_total']:,.2f}"
-                          + (" (referencial por 1 unidad)" if cantidad_pendiente else ""))
+    numero = (borrador.get("numero") or 1) if borrador else None
+    cambio = cambio_sin_emitir(borrador)
+    vigente_emitida = next((c for c in emitidas if c["numero"] == numero), None)
+    if cambio and cotizacion:
+        cotizacion["aceptada"] = False
+    # El borrador sin emitir se mantiene separado, incluso si se abrió un pedido nuevo.
+    if items and (cambio or not vigente_emitida):
+        detalle_pedido = _detalle_pedido(items, (cotizacion or {}).get("peso_total_kg"),
+                                        cantidad_pendiente, con_embalaje)
         if cambio:
             rotulo = "*Pedido vigente (sin recotizar):*"
+        elif not guardado and chat.get("cotizacion_total"):
+            rotulo = "*Cotización:*"
+            detalle_pedido += f", total USD {chat['cotizacion_total']:,.2f}"
         else:
-            rotulo = "*Cotización:*" if (cotizacion or {}).get("aceptada", True) else "*Pedido (sin cotizar):*"
-        lineas.append(f"{rotulo} {', '.join(partes)}")
-        if cambio and intento.get("total_usd"):
-            lineas.append(f"*Cotización previa:* total USD {intento['total_usd']:,.2f} (antes de la corrección)")
+            rotulo = "*Pedido (sin cotizar):*"
+        lineas.append(f"{rotulo} {detalle_pedido}")
+    elif not guardado and chat.get("cotizacion_total"):
+        lineas.append(f"*Cotización:* total USD {chat['cotizacion_total']:,.2f}")
+
+    varias = len(emitidas) > 1
+    for c in emitidas:
+        es_actual = c["numero"] == numero
+        previa = es_actual and cambio
+        # Los comentarios de la conversación reciente no describen pedidos anteriores.
+        en_curso = es_actual and not previa
+        productos = _detalle_pedido(_productos_del_borrador(c), c.get("peso_total_kg"),
+                                    en_curso and cantidad_pendiente, en_curso and con_embalaje)
+        total = f"total USD {c['total_usd']:,.2f}"
+        if en_curso and cantidad_pendiente:
+            total += " (referencial por 1 unidad)"
+        rotulo = f"*Cotización {c['numero']}:*" if varias else "*Cotización:*"
+        if previa:
+            rotulo = rotulo if varias else "*Cotización previa:*"
+            contenido = f"{total} (antes de la corrección) · {productos}"
+        else:
+            contenido = f"{productos}, {total}"
+            if varias and en_curso:
+                contenido += " (vigente)"
+            elif not es_actual and (not varias or not borrador):
+                contenido += " (anterior)"
+        lineas.append(f"{rotulo} {contenido}" + _desglose(c))
+    if emitidas and borrador and not vigente_emitida and not items:
+        lineas.append("*Pedido nuevo:* aún sin productos.")
+    if varias or emitidas and not vigente_emitida:
+        lineas.append("*Para el asesor:* confirmar con el cliente qué cotización desea continuar.")
 
     entrega = ((borrador or {}).get("compra") or {}).get("entrega")
     if entrega:
