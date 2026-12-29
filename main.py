@@ -48,8 +48,8 @@ from database import (
     registrar_mensaje_saliente,
     obtener_revisiones,
     registrar_revision,
-    liberar_menu_proforma,
-    reservar_menu_proforma,
+    liberar_envio_pendiente,
+    reservar_envio_pendiente,
 )
 from guardrails import (
     SOLO_NUEVOS,
@@ -664,7 +664,7 @@ def get_or_create_history(chat_id: str) -> List[Dict[str, str]]:
 
 # 📤 ENVÍO DE MENSAJES VÍA META CLOUD API
 async def _post_meta(payload: Dict) -> Union[bool, str]:
-    """Devuelve el ID de WhatsApp para imágenes y un indicador de éxito para los demás envíos."""
+    """Conserva el ID de los mensajes que pueden preceder a otros en una respuesta."""
     if not META_PHONE_NUMBER_ID or not META_ACCESS_TOKEN:
         print("⚠️ [Meta Cloud API] Faltan META_PHONE_NUMBER_ID/META_ACCESS_TOKEN; no se envía.")
         return False
@@ -677,7 +677,7 @@ async def _post_meta(payload: Dict) -> Union[bool, str]:
         try:
             res = await http_client.post(url, json=payload, headers=headers, timeout=10.0)
             if res.status_code == 200:
-                if payload.get("type") == "image":
+                if payload.get("type") in ("image", "text"):
                     return res.json()["messages"][0]["id"]
                 return True
             print(f"⚠️ Error Meta API ({res.status_code}): {res.text}")
@@ -732,7 +732,7 @@ async def _enviar(to_recipient: str, contenido: Dict) -> Union[bool, str]:
 async def send_meta_whatsapp_message(to_recipient: str, message: str):
     """Envía un mensaje de texto."""
     if await _enviar(to_recipient, {"type": "text", "text": {"preview_url": False, "body": message}}):
-        print(f"✅ [Meta Cloud API] Mensaje entregado a [{to_recipient}]")
+        print("✅ [Meta Cloud API] Envío de texto aceptado.")
 
 
 async def send_meta_interactive(to_recipient: str, interactive: Dict):
@@ -763,11 +763,6 @@ async def _subir_media_meta(contenido: bytes, mime: str, nombre_archivo: str) ->
     return None
 
 
-async def send_meta_image(to_recipient: str, media_id: str, caption: str) -> Union[bool, str]:
-    """Envía una imagen ya subida a Meta y conserva el ID para seguir su entrega."""
-    return await _enviar(to_recipient, {"type": "image", "image": {"id": media_id, "caption": caption}})
-
-
 async def send_meta_document(to_recipient: str, media_id: str, nombre_archivo: str, caption: str) -> bool:
     """Envía un documento (PDF) ya subido a Meta, con leyenda."""
     return await _enviar(
@@ -776,21 +771,121 @@ async def send_meta_document(to_recipient: str, media_id: str, nombre_archivo: s
     )
 
 
-async def enviar_proforma_imagen(chat_id: str, resultado: Dict, estado: Dict) -> bool:
-    """Envía la cotización como imagen de proforma + botones de siguiente paso.
+# Cada paso guarda solo el contenido que necesita Meta y su versión para el historial.
+# El archivo de una imagen ya está subido: se conserva el ID, nunca los bytes.
+_acuses_recientes = deque(maxlen=128)
 
-    Devuelve False si algo falla (sin enviar nada), para que el turno use el
-    mensaje de texto de siempre.
-    """
+
+def paso_texto(texto: str, *, opcional: bool = False) -> Dict:
+    return {
+        "contenido": {"type": "text", "text": {"preview_url": False, "body": texto}},
+        "registro": texto, "opcional": opcional,
+    }
+
+
+def paso_menu(cuerpo: str, opciones) -> Dict:
+    numerado = cuerpo_menu(cuerpo, opciones)
+    if len(numerado) <= LIMITE_CUERPO_INTERACTIVO:
+        contenido = {"type": "interactive", "interactive": interactivo_menu(cuerpo, opciones)}
+    else:
+        contenido = paso_texto(numerado)["contenido"]
+    return {"contenido": contenido, "registro": texto_para_registro(cuerpo, opciones)}
+
+
+def paso_imagen(media_id: str, leyenda: str, registro: str) -> Dict:
+    return {"contenido": {"type": "image", "image": {"id": media_id, "caption": leyenda}}, "registro": registro}
+
+
+def menu_proforma(total: float) -> Dict:
+    return paso_menu(f"💰 Total estimado: *USD {total:,.2f}*\n\n{TEXTO_MENU_COTIZACION} 😊", BOTONES_POST_COTIZACION)
+
+
+def _alternativa(pendientes: Dict) -> List[Dict]:
+    """Sustituye un flyer por texto. La proforma de respaldo ya incluye las opciones."""
+    siguientes = pendientes["siguientes"]
+    if pendientes.get("respaldo"):
+        respaldo = pendientes["respaldo"]
+        return [respaldo] if respaldo.get("cotizacion") else [respaldo, *siguientes]
+    return siguientes if pendientes.get("opcional") else []
+
+
+async def enviar_en_orden(chat_id: str, pasos: List[Dict], anterior: Optional[str] = None) -> bool:
+    """Envía hasta el primer paso que requiere acuse, sin bloquear el webhook ni fijar demoras."""
+    while pasos:
+        paso, *resto = pasos
+        recibo = await _enviar(chat_id, paso["contenido"])
+        pendientes = {
+            "siguientes": resto,
+            "respaldo": paso.get("respaldo"),
+            "opcional": paso.get("opcional", False),
+            "cierre": paso.get("cierre", False),
+            "shalom": paso.get("shalom", False),
+        }
+        if not recibo:
+            pasos = _alternativa(pendientes)
+            if not pasos:
+                return False
+            continue
+
+        # El simulador entrega en el momento. En WhatsApp solo avanza tras delivered/read.
+        esperar = recibo if resto and isinstance(recibo, str) else None
+        registrar_mensaje_saliente(
+            chat_id, "bot", paso["registro"], paso.get("cotizacion"),
+            esperar=esperar, pendientes=pendientes, anterior=anterior,
+        )
+        if paso.get("shalom") and not esperar:
+            marcar_flyer_shalom(chat_id)
+        if esperar:
+            # El acuse puede adelantarse a la respuesta HTTP del envío.
+            for identificador, estado in reversed(_acuses_recientes):
+                if identificador == esperar:
+                    await confirmar_envio(esperar, estado)
+                    break
+            return True
+        anterior, pasos = None, resto
+    return True
+
+
+async def confirmar_envio(wamid: str, estado: str):
+    fila = reservar_envio_pendiente(wamid)
+    if not fila:
+        return
+    enviado = False
+    try:
+        if fila["datos"].startswith("{"):
+            pendientes = json.loads(fila["datos"])
+            if not fila["bot_activo"] and not pendientes.get("cierre"):
+                return
+            if pendientes.get("shalom") and estado != "failed":
+                marcar_flyer_shalom(fila["chat_id"])
+            pasos = _alternativa(pendientes) if estado == "failed" else pendientes["siguientes"]
+        elif fila["bot_activo"]:
+            # Antes de admitir flyers, una espera solo contenía el desglose de la proforma.
+            pasos = [paso_menu(fila["datos"], BOTONES_POST_COTIZACION)
+                     if estado == "failed" else menu_proforma(fila["cotizacion_total"])]
+        else:
+            return
+        if pasos:
+            enviado = await enviar_en_orden(fila["chat_id"], pasos, anterior=wamid)
+    finally:
+        if not enviado:
+            liberar_envio_pendiente(wamid)
+
+
+async def pasos_proforma(chat_id: str, resultado: Dict, estado: Dict, respuesta: str) -> List[Dict]:
+    """Prepara imagen y menú. Si la imagen falla, el detalle y las opciones viajan juntos."""
+    totales = {"peso_kg": resultado.get("peso_kg", 0), "costo_total": resultado["costo_total"]}
+    respaldo = {**paso_menu(respuesta, BOTONES_POST_COTIZACION), "cotizacion": totales}
     try:
         desglose = GlobexPricingEngine.formatear_mensaje_whatsapp(resultado)
         leyenda = LEYENDA_PROFORMA
         if estado.get("cambios"):
             leyenda = f"{texto_actualizacion(estado['cambios'])}\n\n📄 Te adjunto tu nueva cotización referencial."
             if len(leyenda) > 1024:
-                return False  # El respaldo de texto conserva el resumen completo.
-        if es_chat_prueba(chat_id):  # sin imagen ni subida a Meta: se devuelve el desglose en texto
-            recibo = await _enviar(chat_id, {"type": "proforma", "leyenda": leyenda, "texto": desglose})
+                return [respaldo]
+        registro = f"{leyenda}\n[Proforma enviada como imagen · {estado.get('confirmacion') or 'cotización'}]\n\n{desglose}"
+        if es_chat_prueba(chat_id):
+            paso = {"contenido": {"type": "proforma", "leyenda": leyenda, "texto": desglose}, "registro": registro}
         else:
             imagen = generar_imagen_proforma(
                 resultado, estado.get("producto"), nombre_cliente_completo(chat_id), chat_id,
@@ -798,71 +893,13 @@ async def enviar_proforma_imagen(chat_id: str, resultado: Dict, estado: Dict) ->
             )
             media_id = await _subir_media_meta(imagen, "image/png", "proforma_globex.png")
             if not media_id:
-                return False
-            recibo = await send_meta_image(chat_id, media_id, leyenda)
-        if not recibo:
-            return False
+                return [respaldo]
+            paso = paso_imagen(media_id, leyenda, registro)
+        paso.update(cotizacion=totales, respaldo=respaldo)
+        return [paso, menu_proforma(resultado["costo_total"])]
     except Exception as e:
-        print(f"Error enviando la proforma como imagen: {e}")
-        return False
-
-    # En la BD queda el desglose en texto (dashboard, historial del LLM y auditoría)
-    texto_registro = (
-        f"{leyenda}\n[Proforma enviada como imagen · {estado.get('confirmacion') or 'cotización'}]\n\n"
-        + desglose
-    )
-    wamid = recibo if isinstance(recibo, str) else None
-    if estado.get("cambios"):
-        desglose = f"{texto_actualizacion(estado['cambios'])}\n\n{desglose}"
-    registrar_mensaje_saliente(
-        chat_id, "bot", texto_registro, resultado, wamid_proforma=wamid, desglose=desglose,
-    )
-    if not wamid:  # El simulador entrega la proforma localmente, sin webhook de Meta.
-        await enviar_menu_proforma(chat_id, resultado["costo_total"])
-    else:
-        # Un acuse muy rápido puede llegar mientras se espera la respuesta HTTP del envío.
-        for identificador, estado_meta in reversed(_acuses_recientes):
-            if identificador == wamid:
-                await confirmar_proforma(wamid, estado_meta)
-                break
-    return True
-
-
-_acuses_recientes = deque(maxlen=128)
-
-
-async def enviar_menu_proforma(
-    chat_id: str, total: float, *, respaldo: str = "", cotizacion: Optional[Dict] = None,
-    wamid: Optional[str] = None,
-) -> bool:
-    """Si falla la imagen, el desglose y las opciones viajan en un mismo mensaje."""
-    cuerpo = respaldo or f"💰 Total estimado: *USD {total:,.2f}*\n\n{TEXTO_MENU_COTIZACION} 😊"
-    opciones = BOTONES_POST_COTIZACION
-    numerado = cuerpo_menu(cuerpo, opciones)
-    if len(numerado) <= LIMITE_CUERPO_INTERACTIVO:
-        contenido = {"type": "interactive", "interactive": interactivo_menu(cuerpo, opciones)}
-    else:
-        contenido = {"type": "text", "text": {"preview_url": False, "body": numerado}}
-    if not await _enviar(chat_id, contenido):
-        return False
-    registrar_mensaje_saliente(chat_id, "bot", texto_para_registro(cuerpo, opciones), cotizacion, menu_de=wamid)
-    return True
-
-
-async def confirmar_proforma(wamid: str, estado_meta: str):
-    """Un envío aceptado por Meta todavía puede estar en tránsito."""
-    pendiente = reservar_menu_proforma(wamid)
-    if not pendiente:
-        return
-    enviado = False
-    try:
-        enviado = await enviar_menu_proforma(
-            pendiente["chat_id"], pendiente["cotizacion_total"], wamid=wamid,
-            respaldo=pendiente["desglose"] if estado_meta == "failed" else "",
-        )
-    finally:
-        if not enviado:
-            liberar_menu_proforma(wamid)
+        print(f"Error preparando la proforma como imagen: {e}")
+        return [respaldo]
 
 
 _CARPETA_FLYERS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "flyers")
@@ -892,29 +929,54 @@ def flyer_de_respuesta(respuesta: str, texto_cliente: str) -> Optional[str]:
     return None
 
 
-async def enviar_flyer(chat_id: str, clave: str, *, solicitado: bool = False) -> bool:
-    """Una petición explícita se atiende siempre. Los envíos automáticos se espacian."""
-    archivo, leyenda = FLYERS[clave]
-    marca = f"[Flyer: {clave}]"
-    for m in (() if solicitado else reversed(obtener_mensajes_chat(chat_id))):
-        if (m.get("texto") or "").startswith(marca):
-            minutos = _minutos_desde(m.get("timestamp"))
-            if minutos is None or minutos < HORAS_ENTRE_FLYERS * 60:
-                return False
-            break
+async def pasos_flyer(
+    chat_id: str, clave: str, *, solicitado: bool = False, empresa: Optional[str] = None,
+) -> List[Dict]:
+    """Un flyer por solicitud. La dirección y las tarifas tienen respaldo si falla la imagen."""
+    shalom = clave == "datos_agencia"
+    if shalom:
+        envio = (borrador.leer(chat_id) or {}).get("envio_provincia") or {}
+        if envio.get("flyer_enviado"):
+            return []
+        archivo, leyenda = os.path.basename(FLYER_SHALOM), leyenda_flyer_shalom(empresa)
+        marca = "[Flyer de Shalom]"
+    else:
+        archivo, leyenda = FLYERS[clave]
+        marca = f"[Flyer: {clave}]"
+        if not solicitado:
+            for m in reversed(obtener_mensajes_chat(chat_id)):
+                if (m.get("texto") or "").startswith(marca):
+                    minutos = _minutos_desde(m.get("timestamp"))
+                    if minutos is None or minutos < HORAS_ENTRE_FLYERS * 60:
+                        return []
+                    break
+
+    respaldo = None
+    if solicitado:
+        ficha = "direccion_miami" if clave == "direccion_miami" else "cobertura_provincias"
+        respaldo = paso_texto(KB_GLOBEX[ficha]["contenido"])
     try:
+        registro = f"[Flyer de Shalom: datos de envío] {leyenda}" if shalom else f"{marca} {leyenda}"
         if es_chat_prueba(chat_id):
-            enviado = await _enviar(chat_id, {"type": "text", "text": {"body": f"{marca} {leyenda}"}})
+            paso = {**paso_texto(f"{marca} {leyenda}"), "registro": registro}
         else:
-            with open(os.path.join(_CARPETA_FLYERS, archivo), "rb") as f:
+            ruta = FLYER_SHALOM if shalom else os.path.join(_CARPETA_FLYERS, archivo)
+            with open(ruta, "rb") as f:
                 media_id = await _subir_media_meta(f.read(), "image/jpeg", archivo)
-            enviado = bool(media_id) and await send_meta_image(chat_id, media_id, leyenda)
+            if not media_id:
+                return [respaldo] if respaldo else []
+            paso = paso_imagen(media_id, leyenda, registro)
+        paso.update(respaldo=respaldo, opcional=not solicitado, shalom=shalom)
+        return [paso]
     except Exception as e:
-        print(f"Error enviando el flyer {clave}: {e}")
-        return False
-    if enviado:
-        registrar_mensaje_saliente(chat_id, "bot", f"{marca} {leyenda}", None)
-    return bool(enviado)
+        print(f"Error preparando el flyer {clave}: {e}")
+        return [respaldo] if respaldo else []
+
+
+def marcar_flyer_shalom(chat_id: str):
+    actual = borrador.leer(chat_id) or {}
+    envio = {**(actual.get("envio_provincia") or {}), "flyer_enviado": True}
+    borrador.fijar(chat_id, envio_provincia=envio)
 
 
 def leyenda_flyer_shalom(empresa: Optional[str]) -> str:
@@ -922,30 +984,6 @@ def leyenda_flyer_shalom(empresa: Optional[str]) -> str:
         return "📋 Estos son los datos que necesitamos para tu envío por Shalom."
     return (f"📋 Este flyer corresponde a Shalom. Las condiciones y la tarifa de {empresa} las coordinará "
             "tu asesor; no se aplican las de Shalom.")
-
-
-async def enviar_flyer_shalom(chat_id: str, empresa: Optional[str]) -> bool:
-    """Flyer oficial de Shalom con los datos de envío, una sola vez por pedido (si falla, sigue la conversación)."""
-    actual = borrador.leer(chat_id) or {}
-    envio = dict(actual.get("envio_provincia") or {})
-    if envio.get("flyer_enviado"):
-        return False
-    leyenda = leyenda_flyer_shalom(empresa)
-    try:
-        if es_chat_prueba(chat_id):
-            enviado = await _enviar(chat_id, {"type": "text", "text": {"body": f"[Flyer de Shalom] {leyenda}"}})
-        else:
-            with open(FLYER_SHALOM, "rb") as f:
-                media_id = await _subir_media_meta(f.read(), "image/jpeg", "flyer_shalom.jpg")
-            enviado = bool(media_id) and await send_meta_image(chat_id, media_id, leyenda)
-    except Exception as e:
-        print(f"Error enviando el flyer de Shalom: {e}")
-        return False
-    if enviado:
-        registrar_mensaje_saliente(chat_id, "bot", f"[Flyer de Shalom: datos de envío] {leyenda}", None)
-        envio["flyer_enviado"] = True
-        borrador.guardar(chat_id, {**actual, "lineas": actual.get("lineas", []), "envio_provincia": envio})
-    return bool(enviado)
 
 
 async def marcar_leido_y_escribiendo(id_mensaje: str):
@@ -1111,49 +1149,35 @@ def texto_para_registro(cuerpo: str, opciones) -> str:
     return f"{cuerpo}\n[Opciones: {' | '.join(t for _, t in opciones)}]"
 
 
-async def enviar_y_registrar_menu(chat_id: str, cuerpo: str, botones):
-    registrar_mensaje_saliente(chat_id, "bot", texto_para_registro(cuerpo, botones), None)
-    await send_meta_interactive(chat_id, interactivo_menu(cuerpo, botones))
-
-
 OPCIONES_PASOS_COMPRA = ("continuar_compra", "como_compro")
 TEXTO_INTRO_PASOS_COMPRA = "Para continuar con tu compra, sigue estos pasos:\n\n"
 
 
 async def enviar_datos_miami(chat_id: str):
     """Adjunta una sola imagen por solicitud, sin activar el proceso de compra."""
-    if not await enviar_flyer(chat_id, "direccion_miami", solicitado=True):
-        direccion = KB_GLOBEX["direccion_miami"]["contenido"]
-        registrar_mensaje_saliente(chat_id, "bot", direccion, None)
-        await send_meta_whatsapp_message(chat_id, direccion)
-    await enviar_y_registrar_menu(chat_id, TEXTO_MENU_COTIZACION, BOTONES_MIAMI)
+    pasos = await pasos_flyer(chat_id, "direccion_miami", solicitado=True)
+    pasos.append(paso_menu(TEXTO_MENU_COTIZACION, BOTONES_MIAMI))
+    await enviar_en_orden(chat_id, pasos)
 
 
 async def enviar_datos_provincias(chat_id: str, otra_empresa: bool = False):
-    registrar_mensaje_saliente(chat_id, "bot", INTRO_PROVINCIAS, None)
-    await send_meta_whatsapp_message(chat_id, INTRO_PROVINCIAS)
-    if not otra_empresa and not await enviar_flyer(chat_id, "tarifas_provincia", solicitado=True):
-        respaldo = KB_GLOBEX["cobertura_provincias"]["contenido"]
-        registrar_mensaje_saliente(chat_id, "bot", respaldo, None)
-        await send_meta_whatsapp_message(chat_id, respaldo)
-    await enviar_y_registrar_menu(chat_id, f"{TEXTO_COMPRA_PROVINCIA}\n\n{TEXTO_CIERRE_FAQ}", BOTONES_POST_FAQ)
-
+    pasos = [paso_texto(INTRO_PROVINCIAS, opcional=True)]
+    if not otra_empresa:
+        pasos.extend(await pasos_flyer(chat_id, "tarifas_provincia", solicitado=True))
+    pasos.append(paso_menu(f"{TEXTO_COMPRA_PROVINCIA}\n\n{TEXTO_CIERRE_FAQ}", BOTONES_POST_FAQ))
+    await enviar_en_orden(chat_id, pasos)
 
 
 async def enviar_pasos_compra(chat_id: str):
-    """Botón "Continuar la compra": los pasos aprobados (como_funciona) y luego la dirección de Miami con botones."""
-    pasos = TEXTO_INTRO_PASOS_COMPRA + KB_GLOBEX["como_funciona"]["contenido"]
-    registrar_mensaje_saliente(chat_id, "bot", pasos, None)
-    await send_meta_whatsapp_message(chat_id, pasos)
-    enviado = await enviar_flyer(chat_id, "direccion_miami", solicitado=True)
-    direccion = "" if enviado else KB_GLOBEX["direccion_miami"]["contenido"]
-    if not borrador.cotizado(borrador.leer(chat_id)):
-        await enviar_y_registrar_menu(chat_id, f"{direccion}\n\n{TEXTO_MENU_COTIZACION}", BOTONES_RECUPERACION)
-        return
-    # Es el cliente con más intención de comprar: se le pide lo necesario y el caso pasa al asesor
-    borrador.fijar(chat_id, compra={"nombre": bool(nombre_confirmado(chat_id))})
-    await enviar_y_registrar_menu(
-        chat_id, f"{direccion}\n\n{TEXTO_PREGUNTA_ENTREGA} {TEXTO_COMPRA_ASESOR}", BOTONES_ENTREGA)
+    """Primero las instrucciones, luego la dirección y por último las opciones que corresponden."""
+    pasos = [paso_texto(TEXTO_INTRO_PASOS_COMPRA + KB_GLOBEX["como_funciona"]["contenido"], opcional=True)]
+    pasos.extend(await pasos_flyer(chat_id, "direccion_miami", solicitado=True))
+    if borrador.cotizado(borrador.leer(chat_id)):
+        borrador.fijar(chat_id, compra={"nombre": bool(nombre_confirmado(chat_id))})
+        pasos.append(paso_menu(f"{TEXTO_PREGUNTA_ENTREGA} {TEXTO_COMPRA_ASESOR}", BOTONES_ENTREGA))
+    else:
+        pasos.append(paso_menu(TEXTO_MENU_COTIZACION, BOTONES_RECUPERACION))
+    await enviar_en_orden(chat_id, pasos)
 
 
 async def enviar_lista_otras_consultas(chat_id: str):
@@ -3073,9 +3097,12 @@ async def _procesar_turno(
         except Exception as e:
             print(f"Error generando PDF: {e}")
 
-    # Flyer de Shalom con los datos de envío (una vez por chat), antes de la respuesta que pide los datos
+    pasos = []
     if estado.get("flyer_shalom"):
-        await enviar_flyer_shalom(chat_id, estado["flyer_shalom"])
+        pasos.extend(await pasos_flyer(chat_id, "datos_agencia", empresa=estado["flyer_shalom"]))
+        if pasos and not esta_bot_activo(chat_id):
+            # La transferencia al asesor ya silenció el bot. Falta su aviso de cierre.
+            pasos[0]["cierre"] = True
     if esta_bot_activo(chat_id) and not resultado_calculo:
         # Reemplazar solo las respuestas generales. Las consultas específicas (suite, ciudad, etc.)
         # conservan sus instrucciones. No repetir la información contenida en el flyer.
@@ -3091,7 +3118,7 @@ async def _procesar_turno(
                 return
         flyer = flyer_de_respuesta(bot_reply, texto_consolidado)
         if flyer:
-            await enviar_flyer(chat_id, flyer)
+            pasos.extend(await pasos_flyer(chat_id, flyer))
 
     # Botones solo si el bot sigue atendiendo (si derivó, el asesor toma el control)
     menu = estado["menu"] if esta_bot_activo(chat_id) else None
@@ -3110,50 +3137,30 @@ async def _procesar_turno(
                 if len(cuerpo_menu(con_pregunta, menu)) <= LIMITE_CUERPO_INTERACTIVO:
                     bot_reply = con_pregunta
 
-    # 🖼️ Cotización sola: se envía la proforma como imagen (si falla, sigue en texto)
-    if resultado_calculo and menu is BOTONES_POST_COTIZACION and set(tipos_finales) == {"faq", "cotizacion"}:
-        for tipo, respuesta in zip(tipos_finales, respuestas_finales):
-            if tipo == "faq":
-                registrar_mensaje_saliente(chat_id, "bot", respuesta, None)
-                await send_meta_whatsapp_message(chat_id, respuesta)
-            else:
-                bot_reply = respuesta
-    if (
-        resultado_calculo
-        and menu is BOTONES_POST_COTIZACION
-        and (medidor.tipo_respuesta == "cotizacion" or set(tipos_finales) == {"faq", "cotizacion"})
-    ):
-        if not await enviar_proforma_imagen(chat_id, resultado_calculo, estado):
-            await enviar_menu_proforma(
-                chat_id, resultado_calculo["costo_total"], respaldo=bot_reply, cotizacion=resultado_calculo,
-            )
-        return
-
-    if not menu:
-        registrar_mensaje_saliente(chat_id, "bot", bot_reply, resultado_calculo)
-        await send_meta_whatsapp_message(chat_id, bot_reply)
-    elif menu is BOTONES_POST_FAQ:
-        # Respuesta + pregunta de cierre + botones en un solo mensaje; si no cabe, en dos
-        con_cierre = f"{bot_reply}\n\n{cierre_faq_para(bot_reply)}"
-        if len(con_cierre) <= LIMITE_CUERPO_INTERACTIVO:
-            registrar_mensaje_saliente(
-                chat_id, "bot", texto_para_registro(con_cierre, menu), resultado_calculo
-            )
-            await send_meta_interactive(chat_id, interactivo_botones(con_cierre, menu))
-        else:
-            registrar_mensaje_saliente(chat_id, "bot", bot_reply, resultado_calculo)
-            await send_meta_whatsapp_message(chat_id, bot_reply)
-            await enviar_y_registrar_menu(chat_id, TEXTO_CIERRE_FAQ, menu)
-    elif len(cuerpo_menu(bot_reply, menu)) <= LIMITE_CUERPO_INTERACTIVO:
-        registrar_mensaje_saliente(
-            chat_id, "bot", texto_para_registro(bot_reply, menu), resultado_calculo
-        )
-        await send_meta_interactive(chat_id, interactivo_menu(bot_reply, menu))
+    # En una consulta mixta se responde la pregunta antes de la proforma.
+    mixta = set(tipos_finales) == {"faq", "cotizacion"}
+    if resultado_calculo and menu is BOTONES_POST_COTIZACION and (medidor.tipo_respuesta == "cotizacion" or mixta):
+        if mixta:
+            for tipo, respuesta in zip(tipos_finales, respuestas_finales):
+                if tipo == "faq":
+                    pasos.append(paso_texto(respuesta, opcional=True))
+                else:
+                    bot_reply = respuesta
+        pasos.extend(await pasos_proforma(chat_id, resultado_calculo, estado, bot_reply))
     else:
-        # Texto largo: va como mensaje normal y los botones en uno corto aparte
-        registrar_mensaje_saliente(chat_id, "bot", bot_reply, resultado_calculo)
-        await send_meta_whatsapp_message(chat_id, bot_reply)
-        await enviar_y_registrar_menu(chat_id, TEXTO_MENU_COTIZACION, menu)
+        if not menu:
+            respuesta = [paso_texto(bot_reply)]
+        else:
+            cierre = cierre_faq_para(bot_reply) if menu is BOTONES_POST_FAQ else TEXTO_MENU_COTIZACION
+            cuerpo = f"{bot_reply}\n\n{cierre}" if menu is BOTONES_POST_FAQ else bot_reply
+            if len(cuerpo_menu(cuerpo, menu)) <= LIMITE_CUERPO_INTERACTIVO:
+                respuesta = [paso_menu(cuerpo, menu)]
+            else:
+                respuesta = [paso_texto(bot_reply), paso_menu(cierre, menu)]
+        if resultado_calculo:
+            respuesta[0]["cotizacion"] = resultado_calculo
+        pasos.extend(respuesta)
+    await enviar_en_orden(chat_id, pasos)
 
 
 _tareas_fondo: set = set()
@@ -3325,7 +3332,7 @@ async def verify_meta_webhook(request: Request):
 # 🌐 2. ENDPOINT POST: RECEPCIÓN OFICIAL DE MENSAJES DE META (CON FILTRO DE FANTASMAS)
 @app.post("/meta-webhook")
 async def meta_webhook(request: Request, background_tasks: BackgroundTasks):
-    """Recibe mensajes de WhatsApp y confirma la entrega de cada proforma antes de enviar su menú."""
+    """Recibe mensajes de WhatsApp y confirma la entrega de cada paso antes de enviar el siguiente."""
     cuerpo = await request.body()
     if not firma_meta_valida(
         cuerpo, request.headers.get("X-Hub-Signature-256", "")
@@ -3345,7 +3352,7 @@ async def meta_webhook(request: Request, background_tasks: BackgroundTasks):
                     wamid, estado_meta = aviso.get("id"), aviso.get("status")
                     if isinstance(wamid, str) and wamid and estado_meta in ("delivered", "read", "failed"):
                         _acuses_recientes.append((wamid, estado_meta))
-                        background_tasks.add_task(confirmar_proforma, wamid, estado_meta)
+                        background_tasks.add_task(confirmar_envio, wamid, estado_meta)
                 if not value and evento.get("messages"):
                     value = evento
         messages = value.get("messages", [])
@@ -4096,7 +4103,7 @@ def api_limpiar_datos():
     # 1. Limpiar SQLite
     with get_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute("DELETE FROM menus_proforma;")
+        cursor.execute("DELETE FROM envios_pendientes;")
         cursor.execute("DELETE FROM messages;")
         cursor.execute("DELETE FROM chats;")
         cursor.execute("DELETE FROM metricas_turno;")

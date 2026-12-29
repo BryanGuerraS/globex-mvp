@@ -37,7 +37,7 @@ def _verificar_total(chat, envios, esperado):
     assert borrador.leer(chat)["ultima_cotizacion"]["total_usd"] == pytest.approx(esperado)
     assert f"USD {esperado:,.2f}" in _contenido(envios)
     assert "tax free" not in _contenido(envios).lower()
-    assert sum(m.get("type") == "image" for m in envios) == 1
+    assert [m["type"] for m in envios if "type" in m] == ["image", "interactive"]
     menu = _interactivos(envios)[-1]
     assert _ids_botones(menu) == MENU
     filas = menu["interactive"]["action"]["sections"][0]["rows"]
@@ -83,6 +83,8 @@ def test_orden_proforma_y_menu(turno, webhook, monkeypatch, estado):
         ]}} for identificador, aviso in avisos]}]}
         assert _post_firmado(cliente, payload).status_code == 200
 
+    if estado == "failed":
+        monkeypatch.setattr(main, "LIMITE_CUERPO_INTERACTIVO", 300)
     monkeypatch.setattr(main.httpx.AsyncClient, "post", post_simulado)
     monkeypatch.setattr(main, "_post_meta", _POST_META_REAL)
     turno(chat, "iPhone 16, 2 unidades, Amazon, USD 1,200 en total", [
@@ -94,8 +96,6 @@ def test_orden_proforma_y_menu(turno, webhook, monkeypatch, estado):
         avisar((wamid, "delivered"))
         assert not _interactivos(enviados) and not rechazar_menu
         assert "Opciones:" not in main.obtener_mensajes_chat(chat)[-1]["texto"]
-    if estado == "failed":
-        monkeypatch.setattr(main, "LIMITE_CUERPO_INTERACTIVO", 300)
     avisar(("wamid.otra", "read"), (wamid, estado))
     avisar((wamid, estado), (wamid, "read"))
     assert main.opcion_del_mensaje(chat, "1") == "modificar"
@@ -112,6 +112,60 @@ def test_orden_proforma_y_menu(turno, webhook, monkeypatch, estado):
         "💰 Total estimado: *USD 1,506.00*\n\n¿Qué deseas hacer ahora? 😊\n\n"
         "1. Modificar cotización\n2. Nueva cotización\n3. Datos del almacén en Miami\n4. Hablar con un asesor"
     )
+
+
+def test_orden_de_flyers_y_opciones_sin_menus_atrasados(turno, webhook, monkeypatch):
+    """Envíos interceptados. Cada entrega libera solo el siguiente mensaje del mismo turno."""
+    cliente, _, _ = webhook
+    enviados = []
+    chat = "PE.qa_secuencias"
+
+    async def aceptar(payload):
+        enviados.append(payload)
+        return f"wamid.orden.{len(enviados)}"
+
+    def confirmar(numero, estado="delivered"):
+        aviso = {"id": f"wamid.orden.{numero}", "status": estado}
+        evento = {"entry": [{"changes": [{"value": {"statuses": [aviso]}}]}]}
+        assert _post_firmado(cliente, evento).status_code == 200
+
+    monkeypatch.setattr(main, "_post_meta", aceptar)
+    turno(chat, MENSAJE_SONY, [_cotizar(SONY)])
+    assert len(enviados) == 1
+    confirmar(1)
+    assert _ids_botones(enviados[1]) == MENU
+    turno(chat, "Datos del almacén en Miami", [])
+    assert len(enviados) == 3 and "Miami" in enviados[2]["image"]["caption"]
+    confirmar(3, "sent")
+    assert len(enviados) == 3
+    confirmar(3, "read")
+    confirmar(3)
+    assert len(enviados) == 4 and _ids_botones(enviados[3]) == ["cotizar_otro", "asesor"]
+
+    turno(chat, "¿Hacen envíos a provincias?", [
+        _llamada("consultar_faq_comercial", tema="provincias"),
+        _llamada("enviar_faq", ids=["KB-cobertura_provincias"])])
+    assert len(enviados) == 5 and enviados[4]["text"]["body"] == main.INTRO_PROVINCIAS
+    confirmar(5)
+    assert len(enviados) == 6 and "Shalom" in enviados[5]["image"]["caption"]
+    confirmar(6)
+    assert len(enviados) == 7 and "Datos necesarios" in enviados[6]["interactive"]["body"]["text"]
+
+    turno(chat, "Datos del almacén en Miami", [])
+    turno(chat, "Nueva cotización", [])
+    confirmar(8)
+    assert len(enviados) == 9 and enviados[-1]["text"]["body"] == main.TEXTO_FORMATO_COTIZAR
+
+    # Si fallan los pasos iniciales, aún se muestra la dirección antes de las opciones.
+    import asyncio
+    asyncio.run(main.enviar_pasos_compra(chat))
+    assert len(enviados) == 10 and "4 pasos" in enviados[9]["text"]["body"]
+    confirmar(10, "failed")
+    assert len(enviados) == 11 and "Miami" in enviados[10]["image"]["caption"]
+    confirmar(11, "failed")
+    assert len(enviados) == 12 and enviados[11]["text"]["body"] == main.KB_GLOBEX["direccion_miami"]["contenido"]
+    confirmar(12)
+    assert len(enviados) == 13 and _ids_botones(enviados[12]) == ["cotizar", "asesor"]
 
 
 def test_importe_coincide_en_imagen_pdf_menu_y_consola(turno, monkeypatch):

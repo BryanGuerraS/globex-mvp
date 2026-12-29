@@ -619,7 +619,7 @@
     },
     {
       "id": "CAM-29",
-      "descripcion": "Cotizar envío → ejemplos separados → dos iPhone por un precio total → proforma y menú",
+      "descripcion": "Cotizar envío → ejemplos separados → dos iPhone por un precio total → proforma → menú → datos de Miami",
       "acciones": [
         {
           "texto": "Hola"
@@ -629,6 +629,9 @@
         },
         {
           "texto": "iPhone 16, 2 unidades, Amazon, USD 1,200 en total"
+        },
+        {
+          "boton": "Almacén en Miami"
         }
       ],
       "esperado": {
@@ -638,7 +641,8 @@
         "contiene": [
           "USD 1,200 en total\n\nAudífonos Sony",
           "¿Qué deseas hacer ahora?",
-          "Datos del almacén en Miami"
+          "Datos del almacén en Miami",
+          "almacenes de Miami"
         ]
       }
     }
