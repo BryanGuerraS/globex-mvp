@@ -619,7 +619,7 @@
     },
     {
       "id": "CAM-29",
-      "descripcion": "Cotizar envío → ejemplos separados → dos iPhone por un precio total → opciones para un artículo → cancelar → datos de Miami",
+      "descripcion": "Cotizar envío → ejemplos separados → dos iPhone por un precio total → cancelar edición → datos de Miami → volver a modificar la misma cotización",
       "acciones": [
         {
           "texto": "Hola"
@@ -638,6 +638,9 @@
         },
         {
           "boton": "Almacén en Miami"
+        },
+        {
+          "boton": "Modificar cotización"
         }
       ],
       "esperado": {

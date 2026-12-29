@@ -95,7 +95,9 @@ def test_un_numero_solo_es_opcion_si_acaba_de_ver_el_menu(cotizado):
     assert main.opcion_del_mensaje("PE.ed3", "1") == "modificar"
     _, enviados = correr("3")  # sin LLM
     assert len(_imagenes(enviados)) == 1
-    assert _ids_botones(_interactivos(enviados)[-1]) == ["cotizar_otro", "asesor"]
+    orden = ["modificar", "cotizar_otro", "datos_miami", "asesor"]
+    assert _ids_botones(_interactivos(enviados)[-1]) == orden
+    assert [main.opcion_del_mensaje("PE.ed3", str(i)) for i in range(1, 5)] == orden
     main.registrar_mensaje_saliente("PE.ed3", "bot", "¿Cuántas unidades son?", None)
     assert main.opcion_del_mensaje("PE.ed3", "1") is None
 
