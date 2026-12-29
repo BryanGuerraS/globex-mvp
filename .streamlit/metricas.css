@@ -1,0 +1,7 @@
+[data-testid="stMainBlockContainer"] { padding:3.5rem 2rem 2rem; }
+[data-testid="stSidebar"]{background:#2d1c43;color:#fff}
+[data-testid="stSidebar"] button, [data-testid="stSidebar"] p {color:white}
+[data-testid="stSidebar"] button {background:#412f56; border-color:#604674}
+[data-testid="stSidebar"] button:hover {background:#563966}
+[data-testid="stSidebar"] button:disabled {background:#674381;opacity:1}
+@media(max-width:760px){[data-testid="stMainBlockContainer"]{padding:4rem 1rem}}
