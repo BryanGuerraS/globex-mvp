@@ -250,10 +250,20 @@ def enumerar(nombres: List[str]) -> str:
 
 
 def texto_elegir(lineas: List[Dict]) -> str:
-    numeros = "1 y 2" if len(lineas) >= 2 else "1"
-    borrar = min(len(lineas), 2)
-    return (f"{lista(lineas)}\n\nEscribe «Modificar {numeros}», «Eliminar {borrar}» "
-            "o «Agregar más productos».")
+    varios = len(lineas) > 1
+    presentacion = "Estos son los artículos" if varios else "Este es el artículo"
+    numeros = "1 y 2" if varios else "1"
+    ayuda = " Puedes elegir uno o varios artículos." if varios else ""
+    return (
+        f"¡Claro! 😊 {presentacion} de tu cotización actual.\n\n"
+        f"{lista(lineas)}\n\n"
+        f"¿Qué te gustaría cambiar?{ayuda}\n\n"
+        "*Puedes escribir:*\n"
+        f"• «Modificar {numeros}»\n"
+        f"• «Eliminar {numeros}»\n"
+        "• «Agregar más productos»\n"
+        "• «Cancelar»"
+    )
 
 
 def _kg(peso: float) -> str:

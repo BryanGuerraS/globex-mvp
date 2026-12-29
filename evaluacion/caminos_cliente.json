@@ -619,7 +619,7 @@
     },
     {
       "id": "CAM-29",
-      "descripcion": "Cotizar envío → ejemplos separados → dos iPhone por un precio total → proforma → menú → datos de Miami",
+      "descripcion": "Cotizar envío → ejemplos separados → dos iPhone por un precio total → opciones para un artículo → cancelar → datos de Miami",
       "acciones": [
         {
           "texto": "Hola"
@@ -629,6 +629,12 @@
         },
         {
           "texto": "iPhone 16, 2 unidades, Amazon, USD 1,200 en total"
+        },
+        {
+          "boton": "Modificar cotización"
+        },
+        {
+          "texto": "Cancelar"
         },
         {
           "boton": "Almacén en Miami"
@@ -642,7 +648,39 @@
           "USD 1,200 en total\n\nAudífonos Sony",
           "¿Qué deseas hacer ahora?",
           "Datos del almacén en Miami",
+          "1. iPhone 16, 2 unidades, Amazon",
+          "• «Modificar 1»\n• «Eliminar 1»\n• «Agregar más productos»\n• «Cancelar»",
+          "tu cotización quedó como estaba",
           "almacenes de Miami"
+        ]
+      }
+    },
+    {
+      "id": "CAM-30",
+      "descripcion": "Dos artículos → opciones de edición múltiple → eliminar ambos → cancelar sin perder la cotización",
+      "acciones": [
+        {
+          "texto": "iPhone 16, 2 unidades, Amazon, USD 1,200 en total\n\nAudífonos Sony, 2 unidades, eBay, USD 120 por unidad, 0,50 kg en total"
+        },
+        {
+          "boton": "Modificar cotización"
+        },
+        {
+          "texto": "Eliminar 1 y 2"
+        },
+        {
+          "texto": "Cancelar"
+        }
+      ],
+      "esperado": {
+        "cotiza": true,
+        "total_usd": 1805.22,
+        "deriva": false,
+        "contiene": [
+          "Puedes elegir uno o varios artículos",
+          "• «Modificar 1 y 2»\n• «Eliminar 1 y 2»\n• «Agregar más productos»\n• «Cancelar»",
+          "Tu cotización quedaría vacía",
+          "tu cotización quedó como estaba"
         ]
       }
     }

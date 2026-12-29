@@ -3862,6 +3862,8 @@ async def api_chat(payload: ChatPruebaPayload, x_groq_key: str = Header(None, al
     Usa la key de Groq de quien llama (X-Groq-Key), nunca las nuestras; no se guarda ni se registra.
     La misma sesion_id continúa la conversación (historial de 12 h); una nueva empieza de cero.
     Para tocar un botón, envía su título como mensaje. Nada sale a Meta.
+    «Modificar cotización» muestra los artículos numerados. Cada número identifica una línea de la cotización.
+    Con varias líneas puedes enviar «Modificar 1 y 2» o «Eliminar 1 y 2». «Cancelar» conserva la cotización.
     """
     if not x_groq_key or not x_groq_key.strip():
         raise HTTPException(status_code=401, detail="Falta X-Groq-Key: usa tu propia key de Groq")
