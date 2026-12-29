@@ -11,6 +11,7 @@ from tests.test_ux import (  # noqa: F401
     _boton, _ids_botones, _interactivos, _payload, _post_firmado, _textos, turno, webhook,
 )
 
+_POST_META_REAL = main._post_meta
 MENU = ["modificar", "cotizar_otro", "datos_miami", "asesor"]
 TITULOS = ["Modificar cotización", "Nueva cotización", "Almacén en Miami", "Hablar con un asesor"]
 SONY = {"producto": "Audífonos Sony", "tienda": "Amazon", "precio_unitario_usd": 120, "peso_kg": 0.25}
@@ -55,9 +56,62 @@ def test_bienvenida_y_formato_de_la_primera_cotizacion(turno, webhook):
     formato = _textos(enviados)[-1]
     assert not cola
     assert "Precio total en USD" in formato and "Peso en kg (opcional, colocar por unidad o total)" in formato
-    assert "iPhone 16, 2 unidades, Amazon, USD 1,200 en total" in formato
-    assert "Audífonos Sony, 2 unidades, eBay, USD 120 por unidad, 0,50 kg en total" in formato
+    assert ("iPhone 16, 2 unidades, Amazon, USD 1,200 en total\n\n"
+            "Audífonos Sony, 2 unidades, eBay, USD 120 por unidad, 0,50 kg en total") in formato
+    assert "USD 450\n\nZapatillas Nike" in main.TEXTO_FORMATO_AGREGAR
     assert not any(t in formato.lower() for t in (".com", "tax", "asumiré"))
+
+
+@pytest.mark.parametrize("estado", ["delivered", "read", "failed"])
+def test_orden_proforma_y_menu(turno, webhook, monkeypatch, estado):
+    """El envío aceptado no equivale a entrega. Los avisos repetidos no duplican el menú."""
+    chat, wamid = f"PE.qa_orden_{estado}", f"wamid.proforma.{estado}"
+    cliente, _, enviados = webhook
+    rechazar_menu = estado == "read"
+
+    async def post_simulado(self, url, *, json, **kwargs):
+        nonlocal rechazar_menu
+        if json.get("type") == "interactive" and rechazar_menu:
+            rechazar_menu = False
+            return main.httpx.Response(503)
+        enviados.append(json)
+        return main.httpx.Response(200, json={"messages": [{"id": wamid}]})
+
+    def avisar(*avisos):
+        payload = {"entry": [{"changes": [{"value": {"statuses": [
+            {"id": identificador, "status": aviso}
+        ]}} for identificador, aviso in avisos]}]}
+        assert _post_firmado(cliente, payload).status_code == 200
+
+    monkeypatch.setattr(main.httpx.AsyncClient, "post", post_simulado)
+    monkeypatch.setattr(main, "_post_meta", _POST_META_REAL)
+    turno(chat, "iPhone 16, 2 unidades, Amazon, USD 1,200 en total", [
+        _cotizar({"producto": "iPhone 16", "cantidad": 2, "tienda": "Amazon", "precio_unitario_usd": 600})])
+    avisar((wamid, "sent"), ("wamid.otra", "delivered"))
+    assert [p["type"] for p in enviados if "type" in p] == ["image"]
+    assert "Opciones:" not in main.obtener_mensajes_chat(chat)[-1]["texto"]
+    if estado == "read":
+        avisar((wamid, "delivered"))
+        assert not _interactivos(enviados) and not rechazar_menu
+        assert "Opciones:" not in main.obtener_mensajes_chat(chat)[-1]["texto"]
+    if estado == "failed":
+        monkeypatch.setattr(main, "LIMITE_CUERPO_INTERACTIVO", 300)
+    avisar(("wamid.otra", "read"), (wamid, estado))
+    avisar((wamid, estado), (wamid, "read"))
+    assert main.opcion_del_mensaje(chat, "1") == "modificar"
+    if estado == "failed":
+        assert [p["type"] for p in enviados if "type" in p] == ["image", "text"]
+        cuerpo = _textos(enviados)[0]
+        assert "COTIZACIÓN ESTIMADA" in cuerpo
+        assert cuerpo.index("USD 1,506.00") < cuerpo.index("1. Modificar cotización")
+        return
+    assert [p["type"] for p in enviados if "type" in p] == ["image", "interactive"]
+    menu = _interactivos(enviados)[0]
+    assert _ids_botones(menu) == MENU
+    assert menu["interactive"]["body"]["text"] == (
+        "💰 Total estimado: *USD 1,506.00*\n\n¿Qué deseas hacer ahora? 😊\n\n"
+        "1. Modificar cotización\n2. Nueva cotización\n3. Datos del almacén en Miami\n4. Hablar con un asesor"
+    )
 
 
 def test_importe_coincide_en_imagen_pdf_menu_y_consola(turno, monkeypatch):
@@ -205,7 +259,7 @@ def test_agregar_confirmar_cancelar_eliminar_y_empezar_de_nuevo(turno):
 def test_flyer_miami_sin_entrega_ni_derivacion(turno):
     """QA07 · §1, §8 y §10. Pedido literal del formato inicial y datos del almacén en Miami."""
     chat = "PE.qa_miami"
-    _, oferta = turno(chat, "iPhone 16, 2 unidades, Amazon, USD 1,200 en total\n"
+    _, oferta = turno(chat, "iPhone 16, 2 unidades, Amazon, USD 1,200 en total\n\n"
                             "Audífonos Sony, 2 unidades, eBay, USD 120 por unidad, 0,50 kg en total", [
         _cotizar({"producto": "iPhone 16", "cantidad": 2, "tienda": "Amazon", "precio_unitario_usd": 1200},
                  {**SONY, "tienda": "eBay", "cantidad": 2, "peso_kg": .50})])
