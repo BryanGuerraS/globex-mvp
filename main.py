@@ -798,7 +798,7 @@ def paso_imagen(media_id: str, leyenda: str, registro: str) -> Dict:
 
 
 def menu_proforma(total: float) -> Dict:
-    return paso_menu(f"💰 Total estimado: *USD {total:,.2f}*\n\n{TEXTO_MENU_COTIZACION} 😊", BOTONES_POST_COTIZACION)
+    return paso_menu(f"💰 Total estimado: *USD {total:,.2f}*\n\n{PREGUNTA_MENU_COTIZADO}", BOTONES_POST_COTIZACION)
 
 
 def _alternativa(pendientes: Dict) -> List[Dict]:
@@ -1046,6 +1046,7 @@ TEXTO_FORMATO_AGREGAR = (
 )
 TEXTO_PASO_A_PASO = "Vamos paso a paso 😊 ¿Qué producto quieres traer?"
 TEXTO_MENU_COTIZACION = "¿Qué deseas hacer ahora?"
+PREGUNTA_MENU_COTIZADO = f"{TEXTO_MENU_COTIZACION} 😊"
 TEXTO_COTIZACION_VACIA = "Tu cotización quedó vacía. ¿Qué producto deseas cotizar ahora?"
 TEXTO_SIN_COTIZACION = "No encuentro una cotización tuya en este chat, así que empecemos una nueva.\n\n"
 TEXTO_CAMBIO_CANCELADO = "Listo, tu cotización quedó como estaba."
@@ -1157,10 +1158,43 @@ OPCIONES_PASOS_COMPRA = ("continuar_compra", "como_compro")
 TEXTO_INTRO_PASOS_COMPRA = "Para continuar con tu compra, sigue estos pasos:\n\n"
 
 
+def pasos_menu_miami(chat_id: str, aclaracion: str = "") -> List[Dict]:
+    """Tras la dirección o una duda, conserva las acciones de la cotización sin repetir el importe."""
+    pedido = borrador.leer(chat_id)
+    if not (borrador.cotizado(pedido) and borrador.vigente(pedido)):
+        return [paso_menu(aclaracion or TEXTO_MENU_COTIZACION, BOTONES_MIAMI)]
+
+    cuerpo = f"{aclaracion}\n\n{PREGUNTA_MENU_COTIZADO}" if aclaracion else PREGUNTA_MENU_COTIZADO
+    if len(cuerpo_menu(cuerpo, BOTONES_POST_COTIZACION)) > LIMITE_CUERPO_INTERACTIVO:
+        return [paso_texto(aclaracion), paso_menu(PREGUNTA_MENU_COTIZADO, BOTONES_POST_COTIZACION)]
+    return [paso_menu(cuerpo, BOTONES_POST_COTIZACION)]
+
+
+def tras_datos_miami(previas: List[str]) -> bool:
+    """El historial compacto omite la lista de cuatro opciones. Conserva el tema por el flyer o la FAQ."""
+    if not previas:
+        return False
+    ultimo = previas[-1]
+    if texto_para_registro("", BOTONES_MIAMI).strip() in ultimo:
+        return True
+    if ultimo == PREGUNTA_MENU_COTIZADO and len(previas) > 1:
+        # El flyer, su respaldo o una aclaración larga van en el mensaje anterior.
+        respuesta = previas[-2]
+    else:
+        respuesta = ultimo.removesuffix(f"\n\n{PREGUNTA_MENU_COTIZADO}")
+    if respuesta.startswith("[Flyer: direccion_miami]") or respuesta == KB_GLOBEX["direccion_miami"]["contenido"]:
+        return True
+    if respuesta == ultimo or respuesta.startswith("💰"):
+        return False
+    fichas = faq_globex.entradas()
+    return any(fichas[k]["respuesta"] == respuesta
+               for k in faq_globex.CAMPOS_MIAMI | {"KB-olvido_gx"} if k in fichas)
+
+
 async def enviar_datos_miami(chat_id: str):
     """Adjunta una sola imagen por solicitud, sin activar el proceso de compra."""
     pasos = await pasos_flyer(chat_id, "direccion_miami", solicitado=True)
-    pasos.append(paso_menu(TEXTO_MENU_COTIZACION, BOTONES_MIAMI))
+    pasos.extend(pasos_menu_miami(chat_id))
     await enviar_en_orden(chat_id, pasos)
 
 
@@ -2578,7 +2612,7 @@ def ejecutar_herramienta(
             texto += "\n\n" + texto_derivacion(nombre_confirmado(chat_id))
             return {"derivado": True}, con_pedido_de_nombre(texto, chat_id)
         if not estado.get("menu"):
-            # Mantener las dos acciones de Miami al aclarar un campo del formulario.
+            # Mantener el menú de Miami al aclarar un campo del formulario.
             sobre_miami = len(ids) == 1 and ids[0] in faq_globex.CAMPOS_MIAMI
             if ids == ["KB-olvido_gx"] or (sobre_miami and estado.get("tras_miami")):
                 estado["menu"] = BOTONES_MIAMI
@@ -2897,7 +2931,7 @@ async def _procesar_turno(
         "nombre": nombre,
         "primer_contacto": not previas_del_bot,
         "previas_del_bot": previas_del_bot,
-        "tras_miami": texto_para_registro("", BOTONES_MIAMI).strip() in ultimo,
+        "tras_miami": tras_datos_miami(previas_del_bot),
         "menu": None,
     }
     textos_cliente = [
@@ -3169,7 +3203,9 @@ async def _procesar_turno(
                     bot_reply = respuesta
         pasos.extend(await pasos_proforma(chat_id, resultado_calculo, estado, bot_reply))
     else:
-        if not menu:
+        if menu is BOTONES_MIAMI:
+            respuesta = pasos_menu_miami(chat_id, bot_reply)
+        elif not menu:
             respuesta = [paso_texto(bot_reply)]
         else:
             cierre = cierre_faq_para(bot_reply) if menu is BOTONES_POST_FAQ else TEXTO_MENU_COTIZACION
@@ -3887,6 +3923,7 @@ async def api_chat(payload: ChatPruebaPayload, x_groq_key: str = Header(None, al
     Con varias líneas puedes enviar «Modificar 1 y 2» o «Eliminar 1 y 2». «Cancelar» conserva la cotización.
     «Agregar más productos» muestra un solo ejemplo y permite enviar varios productos, uno por línea.
     «Datos del almacén en Miami» indica dónde copiar la dirección de envío y cómo identificar al destinatario con GX.
+    Con una cotización activa, el flyer de Miami va seguido de «Ver opciones» con las cuatro acciones de la cotización.
     """
     if not x_groq_key or not x_groq_key.strip():
         raise HTTPException(status_code=401, detail="Falta X-Groq-Key: usa tu propia key de Groq")

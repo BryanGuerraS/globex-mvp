@@ -139,7 +139,7 @@ def test_orden_de_flyers_y_opciones_sin_menus_atrasados(turno, webhook, monkeypa
     assert len(enviados) == 3
     confirmar(3, "read")
     confirmar(3)
-    assert len(enviados) == 4 and _ids_botones(enviados[3]) == ["cotizar_otro", "asesor"]
+    assert len(enviados) == 4 and _ids_botones(enviados[3]) == MENU
 
     turno(chat, "¿Hacen envíos a provincias?", [
         _llamada("consultar_faq_comercial", tema="provincias"),
@@ -325,15 +325,30 @@ def test_flyer_miami_sin_entrega_ni_derivacion(turno):
     _verificar_total(chat, oferta, 1805.22)
     _, envios = turno(chat, "Datos del almacén en Miami", [])
     assert [p["subida_media"] for p in envios if "subida_media" in p] == ["flyer_direccion_miami.jpg"]
-    assert _ids_botones(_interactivos(envios)[-1]) == ["cotizar_otro", "asesor"]
-    botones = _interactivos(envios)[-1]["interactive"]["action"]["buttons"]
-    assert [b["reply"]["title"] for b in botones] == ["Nueva cotización", "Hablar con un asesor"]
+    mensaje = _interactivos(envios)[-1]
+    menu = mensaje["interactive"]
+    assert menu["type"] == "list" and menu["action"]["button"] == "Ver opciones"
+    assert _ids_botones(mensaje) == MENU
+    assert [fila["title"] for fila in menu["action"]["sections"][0]["rows"]] == TITULOS
+    assert menu["body"]["text"] == (
+        "¿Qué deseas hacer ahora? 😊\n\n"
+        "1. Modificar cotización\n2. Nueva cotización\n3. Datos del almacén en Miami\n4. Hablar con un asesor"
+    )
     assert [p["type"] for p in envios if "type" in p] == ["image", "interactive"]
     leyenda = _contenido(envios)
     assert all(t in leyenda for t in ("dirección del flyer", "Dirección de envío", "Nombre del destinatario",
                                       "GX / tu nombre y apellido", "Miami"))
     assert not any(t in leyenda.lower() for t in ("tax free", "suite 101", "vuelos", "recibirás"))
     assert main.esta_bot_activo(chat) and not borrador.leer(chat).get("compra")
+    _, aclaracion = turno(chat, "¿Y si la tienda no acepta la barra?", [])
+    assert "GX Ana Pérez" in _contenido(aclaracion)
+    assert _ids_botones(_interactivos(aclaracion)[0]) == MENU
+    _, siguiente = turno(chat, "¿Ya compré y ahora?", [])
+    assert "número de seguimiento" in _contenido(siguiente)
+    assert _ids_botones(_interactivos(siguiente)[0]) == MENU
+    _, edicion = turno(chat, "1", [])
+    assert all(t in _contenido(edicion) for t in ("1. iPhone 16", "2. Audífonos Sony", "Modificar 1 y 2"))
+    assert borrador.leer(chat)["ultima_cotizacion"]["total_usd"] == pytest.approx(1805.22)
 
 
 def test_miami_por_escrito_y_dudas_sobre_gx(turno):
@@ -341,6 +356,7 @@ def test_miami_por_escrito_y_dudas_sobre_gx(turno):
     _, envios = turno(chat, "¿Cómo envío mis paquetes a su almacén de Miami?", [])
     assert [p["type"] for p in envios if "type" in p] == ["image", "interactive"]
     assert "GX / tu nombre y apellido" in _contenido(envios)
+    assert _ids_botones(_interactivos(envios)[0]) == ["cotizar_otro", "asesor"]
     for pregunta, esperado in (
         ("¿Qué es GX?", "identificar tu paquete"),
         ("¿Y si no acepta la barra?", "GX Ana Pérez"),
