@@ -5,8 +5,17 @@ Actualizadas el 13/11/2026 con las respuestas de Juan Carlos (A4, A7, A8, A13, A
 oficiales de Shalom (assets/flyers/): recojo en Lima, solo Shalom, 5 días hábiles, pago por transferencia.
 """
 
+import re
 import unicodedata
 from typing import Dict, Optional
+
+# Si el flyer no se entrega, solo falta esta parte de la ficha de provincias.
+TARIFAS_TRASLADO_SHALOM = (
+    "• *Traslado a la agencia* (incluye traslado desde nuestro almacén, rotulado, embalado básico "
+    "y gestión del despacho): hasta 4 kg, S/ 12.00; más de 5 kg hasta 15 kg, S/ 20.00; "
+    "más de 15 kg hasta 25 kg, S/ 30.00; más de 25 kg, se coordina con un asesor.\n"
+    "• El servicio de Shalom se paga en destino (contraentrega)."
+)
 
 KB_GLOBEX = {
     "direccion_miami": {
@@ -62,10 +71,7 @@ KB_GLOBEX = {
             "🇵🇪 *Envíos a provincias:*\n"
             "• Enviamos a todo el Perú por agencia *Shalom*, con recojo en la agencia que elijas. Si prefieres otra "
             "empresa de transporte, tu asesor coordina el envío con ella.\n"
-            "• *Traslado a la agencia* (incluye traslado desde nuestro almacén, rotulado, embalado básico "
-            "y gestión del despacho): hasta 4 kg, S/ 12.00; más de 5 kg hasta 15 kg, S/ 20.00; "
-            "más de 15 kg hasta 25 kg, S/ 30.00; más de 25 kg, se coordina con un asesor.\n"
-            "• El servicio de Shalom se paga en destino (contraentrega).\n"
+            f"{TARIFAS_TRASLADO_SHALOM}\n"
             "• Para el envío necesitamos el nombre del destinatario como figura en su DNI (de preferencia con sus dos "
             "apellidos), su DNI, la provincia o ciudad de destino y la agencia de entrega, si ya la sabes."
         ),
@@ -184,12 +190,21 @@ def buscar_faq_por_tema(tema: str) -> Optional[Dict[str, str]]:
 
 def buscar_faq_comercial(consulta: str) -> Optional[Dict[str, str]]:
     """Busca en las fichas aprobadas de Globex según la intención del cliente."""
-    texto = _normalizar(consulta)
+    # El saludo «buenos días» no indica una consulta sobre el plazo.
+    texto = re.sub(r"\bbuenos\s+dias\b", "", _normalizar(consulta))
 
-    if any(p in texto for p in ["direccion", "dirección", "casillero", "zip", "miami", "donde envio", "dónde envío"]):
+    # Miami puede ser el origen del envío. La mención de la ciudad por sí sola
+    # no debe desplazar una pregunta de duración ni confundir las dos oficinas.
+    if any(p in texto for p in ("demora", "tarda", "plazo", "tiempo de entrega", "cuanto tiempo", "cuantos dias")):
+        return KB_GLOBEX["plazos_entrega"]
+
+    if re.search(r"\b(?:oficina|direccion|recojo|recoger)\s+(?:en|de)\s+lima\b", texto):
+        return KB_GLOBEX["entrega_lima"]
+
+    if any(p in texto for p in ("direccion", "casillero", "zip", "miami", "donde envio")):
         return KB_GLOBEX["direccion_miami"]
 
-    if any(p in texto for p in ["demora", "tarda", "plazo", "dias", "días", "tiempo de entrega", "cuanto tiempo"]):
+    if re.search(r"\bdias\b", texto):
         return KB_GLOBEX["plazos_entrega"]
 
     if any(p in texto for p in ["provincia", "departamento", "arequipa", "trujillo", "chiclayo", "cusco", "piura",
