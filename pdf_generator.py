@@ -26,8 +26,16 @@ def id_archivo_chat(chat_id: str) -> str:
 
 def _patron_pdf_chat(chat_id: str) -> "re.Pattern[str]":
     return re.compile(
-        rf"Proforma_Globex_{id_archivo_chat(chat_id)}_\d{{8}}_\d{{6}}\.pdf"
+        rf"Proforma_Globex_{id_archivo_chat(chat_id)}_\d{{8}}_\d{{6}}(?:_\d{{6}})?\.pdf"
     )
+
+
+def resolver_pdf(chat_id: str, nombre: Optional[str]) -> Optional[str]:
+    """Acepta exclusivamente el nombre de una proforma del chat solicitado."""
+    if not nombre or not _patron_pdf_chat(chat_id).fullmatch(nombre):
+        return None
+    ruta = os.path.join(PDF_DIR, nombre)
+    return ruta if os.path.isfile(ruta) else None
 
 
 def buscar_ultimo_pdf(chat_id: str) -> Optional[str]:
@@ -42,7 +50,7 @@ def buscar_ultimo_pdf(chat_id: str) -> Optional[str]:
 def generar_pdf_cotizacion(chat_id: str, nombre_cliente: str, calculo: Dict[str, float]) -> str:
     """Genera un archivo PDF corporativo con el desglose oficial de Globex y devuelve la ruta."""
     numero_limpio = chat_id.replace("@c.us", "")
-    fecha_hoy = ahora().strftime("%Y%m%d_%H%M%S")
+    fecha_hoy = ahora().strftime("%Y%m%d_%H%M%S_%f")
     nombre_archivo = f"Proforma_Globex_{id_archivo_chat(chat_id)}_{fecha_hoy}.pdf"
     ruta_completa = os.path.join(PDF_DIR, nombre_archivo)
 

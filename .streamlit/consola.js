@@ -165,6 +165,8 @@ export default function consola({parentElement, data: d, setTriggerValue}) {
           </div>
           ${detail.resumen?`<details data-item="resumen" open><summary>Resumen del caso</summary>
           <small>Derivado ${e(stamp(detail.derivado))}</small><p class="resumen">${wa(detail.resumen)}</p></details>`:''}
+          ${detail.anteriores?.length?`<details data-item="previas" open><summary>Proformas anteriores</summary>
+          ${detail.anteriores.map(p=>button('descargar', 'PDF '+p.numero+' · '+money(p.total),'descargar','',p.numero)).join('')}</details>`:''}
           <label>Asesor asignado${select('asignar','Asesor asignado',owners,c.asesor,'Sin asignar')}</label>
           <label>Estado del lead${select('estadoChat','Estado del lead',stateOpts,c.estado)}</label>
           <p class="meta">${e(detail.tipo)}<br>Último mensaje del cliente · ${elapsed(c)}<br>Primera atención útil · ${e(detail.primera)}</p>
@@ -629,7 +631,7 @@ export default function consola({parentElement, data: d, setTriggerValue}) {
             if(result.pdf){
                 const url=URL.createObjectURL(new Blob([Uint8Array.from(atob(result.pdf),c=>c.charCodeAt(0))],{type:'application/pdf'}))
                 const a=document.createElement('a')
-                a.download='Proforma_Globex.pdf';a.href=url;a.click()
+                a.download=result.numero?'Proforma_Globex_'+result.numero+'.pdf':'Proforma_Globex.pdf';a.href=url;a.click()
                 setTimeout(()=>URL.revokeObjectURL(url),30000)
             }
         }
@@ -645,7 +647,7 @@ export default function consola({parentElement, data: d, setTriggerValue}) {
     s.movilForzado=d.movil;s.redraw=componentUpdate
     root.onclick=click;root.oninput=input;root.onchange=change;root.onkeydown=keys
     root.onsubmit=event=>{event.preventDefault();reply()}
-    const signature=JSON.stringify([d.seleccion,d.vista,d.auto,d.movil,d.error,d.filas,d.detalle?.historial,d.detalle?.revision,d.detalle?.resumen,d.detalle?.error,d.indicadores,d.horas])
+    const signature=JSON.stringify([d.seleccion,d.vista,d.auto,d.movil,d.error,d.filas,d.detalle?.historial,d.detalle?.revision,d.detalle?.resumen,d.detalle?.anteriores,d.detalle?.error,d.indicadores,d.horas])
     if(s.compact!==mobile){s.force=true;s.compact=mobile}
     if(!root.firstElementChild||s.force||ack||s.signature!==signature){
         s.force=false;s.signature=signature
