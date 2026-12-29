@@ -1037,8 +1037,7 @@ TEXTO_FORMATO_COTIZAR = (
 )
 TEXTO_FORMATO_AGREGAR = (
     "¡Claro! 😊 Para agregar más productos a tu cotización actual, envíame los datos de los nuevos productos"
-    + _CAMPOS_COTIZAR + "iPad Air, 1 unidad, Amazon, USD 450\n\n"
-    "Zapatillas Nike, 2 unidades, Nike, USD 80 por unidad, 0,90 kg por unidad"
+    + _CAMPOS_COTIZAR + "iPad Air, 1 unidad, Amazon, USD 450"
 )
 TEXTO_PASO_A_PASO = "Vamos paso a paso 😊 ¿Qué producto quieres traer?"
 TEXTO_MENU_COTIZACION = "¿Qué deseas hacer ahora?"
@@ -3864,6 +3863,7 @@ async def api_chat(payload: ChatPruebaPayload, x_groq_key: str = Header(None, al
     Para tocar un botón, envía su título como mensaje. Nada sale a Meta.
     «Modificar cotización» muestra los artículos numerados. Cada número identifica una línea de la cotización.
     Con varias líneas puedes enviar «Modificar 1 y 2» o «Eliminar 1 y 2». «Cancelar» conserva la cotización.
+    «Agregar más productos» muestra un solo ejemplo y permite enviar varios productos, uno por línea.
     """
     if not x_groq_key or not x_groq_key.strip():
         raise HTTPException(status_code=401, detail="Falta X-Groq-Key: usa tu propia key de Groq")

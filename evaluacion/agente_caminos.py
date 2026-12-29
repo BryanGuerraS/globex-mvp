@@ -117,9 +117,11 @@ def revisar_fluidez(conversacion: Dict, textos_fijos: Dict[str, str]) -> List[Di
 
         if t.get("boton_disponible") is False:
             falla("boton_disponible", f"{etiqueta}: el botón no estaba entre las opciones que se mostraron")
-        if accion.get("boton") in ("Cotizar envío", "Cotizar otro", "Nueva cotización", "Agregar más productos",
-                                   "Modificar o eliminar"):
-            datos_dados = {"peso": False, "precio": False}  # empieza un pedido nuevo: el formato los pide
+        opcion = _sin_tildes(accion.get("boton") or accion.get("texto", "")).strip()
+        if opcion in ("cotizar envio", "cotizar otro", "nueva cotizacion", "agregar mas productos",
+                      "modificar o eliminar"):
+            # La opción escrita y el botón solicitan los datos de los nuevos productos.
+            datos_dados = {"peso": False, "precio": False}
 
         if t.get("bot_activo_antes", True):
             if not resp and not t.get("agrupado"):

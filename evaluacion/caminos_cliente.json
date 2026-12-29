@@ -683,6 +683,26 @@
           "tu cotización quedó como estaba"
         ]
       }
+    },
+    {
+      "id": "CAM-31",
+      "descripcion": "Agregar más productos muestra un ejemplo y acepta dos productos en un mismo mensaje",
+      "acciones": [
+        {"texto": "Audífonos Sony, 1 unidad, Amazon, USD 120 en total, 0,25 kg en total"},
+        {"boton": "Modificar cotización"},
+        {"texto": "Agregar más productos"},
+        {"texto": "iPad Air, 1 unidad, Amazon, USD 450\nMochila, 1 unidad, eBay, USD 60 en total, 0,95 kg en total"},
+        {"boton": "Modificar cotización"}
+      ],
+      "esperado": {
+        "cotiza": true,
+        "deriva": false,
+        "contiene": [
+          "*Ejemplo*\niPad Air, 1 unidad, Amazon, USD 450",
+          "1. Audífonos Sony, 1 unidad, Amazon\n2. iPad Air, 1 unidad, Amazon\n3. Mochila, 1 unidad, eBay"
+        ],
+        "no_contiene": ["Zapatillas Nike, 2 unidades, Nike"]
+      }
     }
   ]
 }
