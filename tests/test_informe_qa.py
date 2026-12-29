@@ -58,7 +58,6 @@ def test_bienvenida_y_formato_de_la_primera_cotizacion(turno, webhook):
     assert "Precio total en USD" in formato and "Peso en kg (opcional, colocar por unidad o total)" in formato
     assert ("iPhone 16, 2 unidades, Amazon, USD 1,200 en total\n\n"
             "Audífonos Sony, 2 unidades, eBay, USD 120 por unidad, 0,50 kg en total") in formato
-    assert "USD 450\n\nZapatillas Nike" in main.TEXTO_FORMATO_AGREGAR
     assert not any(t in formato.lower() for t in (".com", "tax", "asumiré"))
 
 
@@ -261,6 +260,7 @@ def test_agregar_confirmar_cancelar_eliminar_y_empezar_de_nuevo(turno):
     assert "Agregar más productos" in _contenido(editar)
     _, formato = turno(chat, "Agregar más productos", [])
     assert "envíame los datos de los nuevos productos" in _contenido(formato)
+    assert _textos(formato)[-1].partition("*Ejemplo*\n")[2] == "iPad Air, 1 unidad, Amazon, USD 450"
     turno(chat, "Tablet, 1 unidad, eBay, USD 90 en total",
           [_cotizar({"producto": "Tablet", "tienda": "eBay", "precio_unitario_usd": 90})])
     antes = borrador.leer(chat)["lineas"]
