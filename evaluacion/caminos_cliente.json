@@ -729,6 +729,32 @@
         ],
         "no_contiene": ["tax free"]
       }
+    },
+    {
+      "id": "CAM-33",
+      "descripcion": "Vaciar el segundo pedido, cotizar desde el botón y retomar la primera cotización para editarla",
+      "acciones": [
+        {"texto": "Audífonos Sony, 1 unidad, Amazon, USD 120 en total, 0,25 kg en total"},
+        {"boton": "Nueva cotización"},
+        {"texto": "iPhone 16, 2 unidades, Amazon, USD 1,200 en total"},
+        {"texto": "Eliminar 1"},
+        {"boton": "✅ Confirmar"},
+        {"boton": "Cotizar envío"},
+        {"texto": "¿Puedo modificar una cotización anterior?"},
+        {"boton": "Sí, retomar"},
+        {"boton": "Modificar cotización"}
+      ],
+      "esperado": {
+        "cotiza": true,
+        "total_usd": 138.00,
+        "deriva": false,
+        "contiene": [
+          "Tu cotización quedó vacía.\n\n¿Qué deseas hacer ahora? 😊",
+          "Cotización N.º 1", "¿Retomo esta cotización?",
+          "1. Audífonos Sony, 1 unidad, Amazon"
+        ],
+        "no_contiene": ["¿Qué producto deseas cotizar ahora?", "No encuentro una cotización", "Cotización N.º 2"]
+      }
     }
   ]
 }

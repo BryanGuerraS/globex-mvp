@@ -45,8 +45,10 @@ def _ultima_cotizacion(chat_id: str) -> Optional[Dict]:
     return None
 
 
-def _ultimos_mensajes_cliente(chat_id: str, n: int = ULTIMOS_MENSAJES) -> List[str]:
-    mensajes = [m["texto"] for m in obtener_mensajes_chat(chat_id) if m.get("emisor") == "cliente"]
+def _ultimos_mensajes_cliente(chat_id: str, n: int = ULTIMOS_MENSAJES, *, desde: Optional[str] = None) -> List[str]:
+    # Las proformas previas ya figuran en el desglose. No reintroducir pedidos descartados como comentarios.
+    mensajes = [m["texto"] for m in obtener_mensajes_chat(chat_id)
+                if m.get("emisor") == "cliente" and (not desde or str(m.get("timestamp") or "") >= desde)]
     return mensajes[-n:]
 
 
@@ -263,7 +265,7 @@ def construir_resumen(chat_id: str, motivo: Optional[str], detalle: str = "") ->
     # Las 12 horas limitan el contexto del bot, no el historial del asesor.
     borrador = guardado if vigente(guardado) else None
     cotizacion = None if guardado else _ultima_cotizacion(chat_id)
-    mensajes = _ultimos_mensajes_cliente(chat_id)
+    mensajes = _ultimos_mensajes_cliente(chat_id, desde=(guardado or {}).get("desde_eliminacion"))
     items = _productos_del_borrador(borrador) if borrador else _productos_de(cotizacion)
     if borrador:  # para el peso total y los pendientes, el borrador hace de "cotización"
         cotizacion = {"peso_total_kg": borrador.get("peso_total_kg"),
@@ -323,7 +325,8 @@ def construir_resumen(chat_id: str, motivo: Optional[str], detalle: str = "") ->
             elif not es_actual and (not varias or not borrador):
                 contenido += " (anterior)"
         lineas.append(f"{rotulo} {contenido}" + _desglose(c))
-    if emitidas and borrador and not vigente_emitida and not items:
+    if (emitidas and borrador and not vigente_emitida and not items
+            and not (borrador.get("desde_eliminacion") and borrador.get("desde_eliminacion") == borrador.get("desde"))):
         lineas.append("*Pedido nuevo:* aún sin productos.")
     if varias or emitidas and not vigente_emitida:
         lineas.append("*Para el asesor:* confirmar con el cliente qué cotización desea continuar.")

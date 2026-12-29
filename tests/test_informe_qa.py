@@ -312,6 +312,51 @@ def test_agregar_confirmar_cancelar_eliminar_y_empezar_de_nuevo(turno):
                                            "Trámite USD 9.00", "Tributos USD 0.00"))
 
 
+def test_vaciar_cotizacion_elimina_solo_la_actual_y_deja_un_boton(turno, webhook):
+    chat = "PE.qa_vaciar"
+    cliente, _, enviados = webhook
+    turno(chat, MENSAJE_SONY, [])
+    turno(chat, "Nueva cotización", [])
+    turno(chat, "iPhone 16, 2 unidades, Amazon, USD 1,200 en total", [])
+    turno(chat, "Eliminar 1", [])
+    _, vacia = turno(chat, "✅ Confirmar", [])
+    assert [m["type"] for m in vacia if "type" in m] == ["interactive"]
+    mensaje = _interactivos(vacia)[0]["interactive"]
+    assert mensaje["body"]["text"] == "Tu cotización quedó vacía.\n\n¿Qué deseas hacer ahora? 😊"
+    assert [b["reply"] for b in mensaje["action"]["buttons"]] == [{"id": "cotizar", "title": "Cotizar envío"}]
+    assert not main.obtener_chat(chat)["cotizacion_total"] and not borrador.leer(chat)["lineas"]
+    assert [c["total_usd"] for c in borrador.cotizaciones_emitidas(borrador.leer(chat))] == [138]
+    assert main.api_descargar_pdf(chat, numero=1).status_code == 200
+    assert main.api_descargar_pdf(chat, numero=2).status_code == 404
+    assert main.api_descargar_pdf(chat).status_code == 404
+    inmediato = main.construir_resumen(chat, "asesor")
+    assert "Audífonos Sony" in inmediato and "iPhone 16" not in inmediato
+    assert not any(main.edicion.pide_retomar(t) for t in ("Quiero una cotización", "Cotización", "¿Qué opciones tengo?"))
+
+    # El botón inicia el formato sin perder el historial ni arrastrar productos.
+    _post_firmado(cliente, _payload(chat, "wamid.qa_vacia", _boton("cotizar", "Cotizar envío")))
+    assert _textos(enviados)[-1] == main.TEXTO_FORMATO_COTIZAR
+    _, confirmar = turno(chat, "¿Puedo modificar una cotización anterior?", [])
+    assert "Cotización N.º 1" in _contenido(confirmar) and "¿Retomo esta cotización?" in _contenido(confirmar)
+    assert "Audífonos Sony" in _contenido(confirmar) and "iPhone 16" not in _contenido(confirmar)
+    assert not borrador.leer(chat)["lineas"]
+    _, recuperada = turno(chat, "Sí, retomar", [])
+    _verificar_total(chat, recuperada, 138)
+    assert not any("iPhone 16, 2 unidades" in m["content"] for m in main.get_or_create_history(chat)
+                   if m["role"] == "user")
+    _, editar = turno(chat, "Modificar cotización", [])
+    assert "Audífonos Sony" in _contenido(editar) and "iPhone 16" not in _contenido(editar)
+    assert [c["total_usd"] for c in borrador.cotizaciones_emitidas(borrador.leer(chat))] == [138]
+    turno(chat, "Cancelar", [])
+    turno(chat, "Nueva cotización", [])
+    turno(chat, "Mochila, 2 unidades, eBay, USD 60 por unidad, 1,90 kg en total", [])
+    assert [c["numero"] for c in borrador.cotizaciones_emitidas(borrador.leer(chat))] == [1, 3]
+    turno(chat, "Hablar con un asesor", [])
+    resumen = main.obtener_chat(chat)["resumen_caso"]
+    assert "Audífonos Sony" in resumen and "Mochila" in resumen
+    assert "iPhone 16" not in resumen and "Cotización 2" not in resumen
+
+
 def test_flyer_miami_sin_entrega_ni_derivacion(turno):
     """QA07 · §1, §8 y §10. Pedido literal del formato inicial y datos del almacén en Miami."""
     chat = "PE.qa_miami"

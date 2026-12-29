@@ -253,7 +253,8 @@ def _ids_estables(lineas: List[Dict], anteriores: List[Dict]) -> None:
         usados.add(linea["id"])
 
 
-_CAMPOS_CONVERSACION = ("edicion", "anteriores", "numero", "paso_a_paso", "aviso_tax_free", "desde", "compra")
+_CAMPOS_CONVERSACION = ("edicion", "anteriores", "numero", "proximo_numero", "paso_a_paso", "aviso_tax_free",
+                        "desde", "desde_eliminacion", "compra")
 _MAX_TITULOS_LLM = 4  # El historial del asesor se guarda íntegro. El modelo recibe referencias breves.
 
 
@@ -295,11 +296,11 @@ def cotizaciones_emitidas(b: Optional[Dict]) -> List[Dict]:
         return []
     por_numero = {}
     for anterior in b.get("anteriores") or []:
-        if _emitida(anterior) and anterior.get("numero"):
+        if _emitida(anterior) and anterior.get("numero") and anterior.get("lineas"):
             numero = int(anterior["numero"])
             por_numero[numero] = {**anterior, "numero": numero}
     actual = b.get("ultima_cotizacion") or {}
-    if _emitida(actual):
+    if _emitida(actual) and (actual.get("lineas") or b.get("lineas")):
         numero = int(b.get("numero") or actual.get("numero") or 1)
         por_numero[numero] = {
             **actual, "numero": numero, "fecha": actual.get("fecha") or b.get("actualizado_at", ""),
@@ -309,14 +310,15 @@ def cotizaciones_emitidas(b: Optional[Dict]) -> List[Dict]:
     return [por_numero[n] for n in sorted(por_numero)]
 
 
-def _archivadas(b: Dict) -> List[Dict]:
-    return cotizaciones_emitidas(b)
+def _proximo_numero(b: Dict, emitidas: List[Dict]) -> int:
+    """No reutilizar el número de un pedido eliminado, incluso al retomar otro más antiguo."""
+    return max(int(b.get("proximo_numero") or 1), max((c["numero"] for c in emitidas), default=0) + 1)
 
 
 def retomar(chat_id: str, numero: int) -> Optional[Dict]:
     """Vuelve a una cotización anterior del chat; la actual queda archivada."""
     actual = obtener_borrador(chat_id) or {}
-    archivadas = _archivadas(actual)
+    archivadas = cotizaciones_emitidas(actual)
     elegida = next((c for c in archivadas if c["numero"] == numero), None)
     if not elegida:
         return None
@@ -324,6 +326,8 @@ def retomar(chat_id: str, numero: int) -> Optional[Dict]:
              "condiciones": {}, "envio_provincia": None, "numero": numero,
              "ultima_cotizacion": {**elegida, "aceptada": True, "error": None},
              "anteriores": [c for c in archivadas if c["numero"] != numero],
+             "proximo_numero": _proximo_numero(actual, archivadas),
+             "desde": actual.get("desde"), "desde_eliminacion": actual.get("desde_eliminacion"),
              "actualizado_at": ahora().strftime("%Y-%m-%d %H:%M:%S")}
     guardar_borrador(chat_id, datos)
     return datos
@@ -373,16 +377,21 @@ def guardar(chat_id: str, borrador: Dict, cotizacion: Optional[Dict] = None) -> 
     return datos
 
 
-def reiniciar(chat_id: str):
-    """Pedido nuevo ("Nueva cotización"): sin productos ni montos del anterior, que queda archivado para retomarlo."""
+def reiniciar(chat_id: str, *, descartar_actual: bool = False):
+    """Una cotización nueva archiva la anterior. Vaciarla con confirmación elimina solo ese pedido."""
     actual = obtener_borrador(chat_id) or {}
-    anteriores = _archivadas(actual)
-    numero = max([c["numero"] for c in anteriores] or [0]) + 1
+    anteriores = cotizaciones_emitidas(actual)
+    numero = _proximo_numero(actual, anteriores)
+    desde = ahora().strftime("%Y-%m-%d %H:%M:%S.%f")
+    if descartar_actual:
+        vigente = int(actual.get("numero") or 1)
+        anteriores = [c for c in anteriores if c["numero"] != vigente]
     guardar_borrador(chat_id, {"lineas": [], "peso_total_kg": None, "pendientes": [], "condiciones": {},
                                "ultima_cotizacion": None, "envio_provincia": None,
-                               "anteriores": anteriores, "numero": numero,
+                               "anteriores": anteriores, "numero": numero, "proximo_numero": numero,
                                # Los mensajes de antes son de otro pedido: no entran al contexto de este (MEJ-08)
-                               "desde": ahora().strftime("%Y-%m-%d %H:%M:%S.%f"),
+                               "desde": desde,
+                               "desde_eliminacion": desde if descartar_actual else actual.get("desde_eliminacion"),
                                "actualizado_at": ahora().strftime("%Y-%m-%d %H:%M:%S")}, reiniciar=True)
 
 
@@ -545,7 +554,8 @@ def bloque_para_llm(borrador: Optional[Dict]) -> str:
     anteriores = b.get("anteriores") or []
     if anteriores:
         texto += (f"\n\nCOTIZACIONES ANTERIORES ({len(anteriores)}), separadas del pedido actual. "
-                  "Si pide volver a una, llama a 'retomar_cotizacion' con su número. Últimas referencias:")
+                  "Solo si el cliente lo pide, usa 'retomar_cotizacion' para ver o modificar una anterior. "
+                  "Si no está claro cuál, pasa numero=null. No mezcles los pedidos. Últimas referencias:")
         for c in anteriores[-_MAX_TITULOS_LLM:]:
             productos = ", ".join(l.get("producto") or "producto" for l in c.get("lineas", []))
             texto += f"\n- N.º {c['numero']}, {(c.get('fecha') or '')[:16]}: {productos[:80]}"

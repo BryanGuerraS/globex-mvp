@@ -1047,7 +1047,8 @@ TEXTO_FORMATO_AGREGAR = (
 TEXTO_PASO_A_PASO = "Vamos paso a paso 😊 ¿Qué producto quieres traer?"
 TEXTO_MENU_COTIZACION = "¿Qué deseas hacer ahora?"
 PREGUNTA_MENU_COTIZADO = f"{TEXTO_MENU_COTIZACION} 😊"
-TEXTO_COTIZACION_VACIA = "Tu cotización quedó vacía. ¿Qué producto deseas cotizar ahora?"
+TEXTO_COTIZACION_VACIA = f"Tu cotización quedó vacía.\n\n{PREGUNTA_MENU_COTIZADO}"
+TEXTO_SIN_ANTERIORES = f"No tienes cotizaciones anteriores disponibles.\n\n{PREGUNTA_MENU_COTIZADO}"
 TEXTO_SIN_COTIZACION = "No encuentro una cotización tuya en este chat, así que empecemos una nueva.\n\n"
 TEXTO_CAMBIO_CANCELADO = "Listo, tu cotización quedó como estaba."
 TEXTO_DERIVACION_COTIZACION = "Te comunicaré con un asesor y le enviaré tu cotización actualizada junto con tu consulta."
@@ -1743,10 +1744,7 @@ def avanzar_edicion(chat_id: str, estado: Dict, textos: List[str]):
         borrador.fijar(chat_id, edicion={**e, "modo": "confirmar_totales", "preguntado": 1})
         estado["menu"] = BOTONES_CONFIRMAR_TOTALES
         return {"edicion": True}, edicion.texto_dudas(e["dudas"], lineas)
-    if not lineas:
-        borrador.reiniciar(chat_id)  # la que tenía queda archivada, por si quiere retomarla
-        return {"edicion": True}, TEXTO_COTIZACION_VACIA
-    if lineas == b.get("lineas"):
+    if not lineas or lineas == b.get("lineas"):
         borrador.fijar(chat_id, edicion=None)
         return _con_menu_de_cotizacion(chat_id, "Listo, conservé tu pedido completo.", estado)
     # Si cambió la composición, reconstruir el peso a partir de las líneas aún vigentes.
@@ -1823,6 +1821,8 @@ def editar_pedido(chat_id: str, args: Dict, texto: str, textos: List[str], estad
     """Herramienta 'editar_pedido': el LLM dice QUÉ cambia y el código lo aplica sobre el pedido guardado."""
     b = borrador.leer(chat_id) or {}
     if not borrador.cotizado(b):
+        if not b.get("lineas") and b.get("anteriores"):
+            return retomar_cotizacion(chat_id, None, texto, estado)
         return {"error": "Aún no hay una cotización emitida: usa calcular_cotizacion o registrar_datos_pedido."}, None
     cambios = args.get("cambios") or []
     e = dict(b.get("edicion") or {})
@@ -2065,14 +2065,19 @@ def _unir_repetida(base: List[Dict], nuevas: List[Dict], id_nueva: str, id_previ
 
 def retomar_cotizacion(chat_id: str, numero, texto: str, estado: Dict):
     """El cliente quiere volver a una cotización anterior: se le muestra y se confirma antes de cambiar nada."""
-    anteriores = (borrador.leer(chat_id) or {}).get("anteriores") or []
+    pedido = borrador.leer(chat_id) or {}
+    anteriores = [c for c in pedido.get("anteriores") or [] if c.get("lineas")]
     if not anteriores:
+        if not pedido.get("lineas"):
+            estado["menu"] = BOTONES_MENU
+            return {"edicion": True}, TEXTO_SIN_ANTERIORES
         return {"error": "El cliente no tiene cotizaciones anteriores en este chat: díselo y ofrécele una nueva."}, None
-    t = edicion.normalizar(texto)
+    indicado = edicion.numero_cotizacion(texto)
+    if indicado is not None:
+        numero = indicado
     elegida = next((c for c in anteriores if c["numero"] == numero), None)
-    if elegida is None and re.search(r"\bprimer[ao]?\b", t):
-        elegida = min(anteriores, key=lambda c: c["numero"])
-    if elegida is None and (len(anteriores) == 1 or re.search(r"\b(?:anterior|ultima)\b", t)):
+    # Un número eliminado nunca debe seleccionar por defecto otro pedido.
+    if numero is None and (len(anteriores) == 1 or re.search(r"\b(?:la anterior|ultima)\b", edicion.normalizar(texto))):
         elegida = max(anteriores, key=lambda c: c["numero"])
     if elegida is None:
         borrador.fijar(chat_id, edicion={"modo": "elegir_cotizacion"})
@@ -2176,6 +2181,9 @@ def atender_edicion(chat_id: str, texto: str, textos: List[str], estado: Dict):
         else:
             borrador.fijar(chat_id, edicion=None)
         if not borrador.cotizado(borrador.leer(chat_id)):
+            if not b.get("lineas"):
+                estado["menu"] = BOTONES_MENU
+                return {"edicion": True}, PREGUNTA_MENU_COTIZADO
             return {"edicion": True}, "De acuerdo, seguimos con la nueva. ¿Qué producto deseas cotizar?"
         return _con_menu_de_cotizacion(chat_id, TEXTO_CAMBIO_CANCELADO, estado)
 
@@ -2184,6 +2192,11 @@ def atender_edicion(chat_id: str, texto: str, textos: List[str], estado: Dict):
         si = True
     if modo == "confirmar_eliminar" and (si or no):
         propuesta = [l for l in e["propuesta"] if not (si and l["id"] in e["eliminar"])]
+        if si and not propuesta:
+            # Solo una eliminación confirmada puede retirar una proforma del historial.
+            borrador.reiniciar(chat_id, descartar_actual=True)
+            estado["menu"] = BOTONES_MENU
+            return {"edicion": True}, TEXTO_COTIZACION_VACIA
         borrador.fijar(chat_id, edicion={**e, "propuesta": propuesta, "eliminar": []})
         return avanzar_edicion(chat_id, estado, textos)
     if modo == "confirmar_totales":
@@ -2216,6 +2229,9 @@ def atender_edicion(chat_id: str, texto: str, textos: List[str], estado: Dict):
             borrador.fijar(chat_id, edicion=None)
             if borrador.cotizado(b):
                 return _con_menu_de_cotizacion(chat_id, "De acuerdo, seguimos con tu cotización actual.", estado)
+            if not b.get("lineas"):
+                estado["menu"] = BOTONES_MENU
+                return {"edicion": True}, PREGUNTA_MENU_COTIZADO
             return {"edicion": True}, "De acuerdo, seguimos con la nueva. ¿Qué producto deseas cotizar?"
         datos = borrador.retomar(chat_id, e["numero"])
         if datos:
@@ -2228,8 +2244,11 @@ def atender_edicion(chat_id: str, texto: str, textos: List[str], estado: Dict):
 
     numeros = edicion.solo_numeros(texto)
     if numeros and modo == "elegir_cotizacion":
-        if any(c["numero"] == numeros[0] for c in b.get("anteriores") or []):
-            return retomar_cotizacion(chat_id, numeros[0], texto, estado)
+        if len(numeros) != 1:
+            return {"edicion": True}, edicion.texto_elegir_cotizacion(b["anteriores"])
+        return retomar_cotizacion(chat_id, numeros[0], texto, estado)
+    if not b.get("lineas") and b.get("numero") and edicion.pide_retomar(texto):
+        return retomar_cotizacion(chat_id, None, texto, estado)
     lineas = b.get("lineas") or []
     if numeros and all(1 <= n <= len(lineas) for n in numeros):
         if modo == "elegir_duplicado" and lineas[numeros[0] - 1]["id"] in e["duplicado"]["ids"]:
@@ -2311,7 +2330,8 @@ async def atender_opcion(chat_id: str, sender_name: str, opcion: str) -> Optiona
         borrador.fijar(chat_id, compra=None)  # vuelve a su cotización: la compra se retoma cuando la confirme
     if opcion in ("cotizar", "cotizar_otro"):
         # Con una cotización ya emitida, "Cotizar envío" también empieza otra (la anterior queda para retomarla)
-        await enviar_formato_cotizar(chat_id, nuevo_pedido=opcion == "cotizar_otro" or borrador.cotizado(b))
+        retomando = (b.get("edicion") or {}).get("modo") in ("elegir_cotizacion", "confirmar_retomar")
+        await enviar_formato_cotizar(chat_id, nuevo_pedido=opcion == "cotizar_otro" or borrador.cotizado(b) or retomando)
         return "quote_format_sent"
     if opcion in OPCIONES_PASOS_COMPRA:
         if b.get("edicion"):
@@ -2319,6 +2339,13 @@ async def atender_opcion(chat_id: str, sender_name: str, opcion: str) -> Optiona
         await enviar_pasos_compra(chat_id)
         return "purchase_steps_sent"
     if opcion in ("agregar", "modificar"):
+        if not b.get("lineas") and b.get("anteriores"):
+            # El cliente puede tocar «Modificar» de una proforma anterior tras vaciar la última.
+            estado = {}
+            _, texto = retomar_cotizacion(chat_id, None, "", estado)
+            paso = paso_menu(texto, estado["menu"]) if estado.get("menu") else paso_texto(texto)
+            await enviar_en_orden(chat_id, [paso])
+            return "edit_options_sent"
         if not borrador.cotizado(b):  # p. ej. un menú antiguo tras un reinicio del servidor
             borrador.reiniciar(chat_id)
             texto = TEXTO_SIN_COTIZACION + TEXTO_FORMATO_COTIZAR
@@ -2341,6 +2368,9 @@ async def atender_opcion(chat_id: str, sender_name: str, opcion: str) -> Optiona
 def opcion_del_mensaje(chat_id: str, texto: str) -> Optional[str]:
     """Opción que el cliente escribió (número o nombre) teniendo una cotización o el menú a la vista."""
     ultimo = ultimo_mensaje_del_bot(chat_id)
+    if (texto_para_registro("", BOTONES_MENU).strip() in ultimo
+            and edicion.normalizar(texto) in ("cotizar envio", "quiero cotizar un envio", "quiero una cotizacion", "cotizacion")):
+        return "cotizar"
     con_menu = texto_para_registro("", BOTONES_POST_COTIZACION).strip() in ultimo
     tras_miami = texto_para_registro("", BOTONES_MIAMI).strip() in ultimo
     opciones = BOTONES_MIAMI if tras_miami else BOTONES_POST_COTIZACION
@@ -2351,7 +2381,10 @@ def opcion_del_mensaje(chat_id: str, texto: str) -> Optional[str]:
     opcion = edicion.opcion_escrita(texto, [i for i, _ in opciones], acepta_numero=con_menu or tras_miami)
     if opcion in ("asesor", "datos_miami", "cotizar_otro"):
         return opcion
-    if con_menu or borrador.cotizado(borrador.leer(chat_id)):
+    pedido = borrador.leer(chat_id) or {}
+    if con_menu or borrador.cotizado(pedido):
+        return opcion
+    if opcion in ("modificar", "agregar") and not pedido.get("lineas") and pedido.get("anteriores"):
         return opcion
     return None
 
@@ -3924,6 +3957,7 @@ async def api_chat(payload: ChatPruebaPayload, x_groq_key: str = Header(None, al
     «Agregar más productos» muestra un solo ejemplo y permite enviar varios productos, uno por línea.
     «Datos del almacén en Miami» indica dónde copiar la dirección de envío y cómo identificar al destinatario con GX.
     Con una cotización activa, el flyer de Miami va seguido de «Ver opciones» con las cuatro acciones de la cotización.
+    Al eliminar el último producto, la cotización se elimina y aparece «Cotizar envío». Las anteriores se retoman a pedido.
     """
     if not x_groq_key or not x_groq_key.strip():
         raise HTTPException(status_code=401, detail="Falta X-Groq-Key: usa tu propia key de Groq")

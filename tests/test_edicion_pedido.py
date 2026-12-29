@@ -401,12 +401,41 @@ def test_quitar_una_unidad_ajusta_la_cantidad(cotizado):
     assert apple["cantidad"] == 1 and apple["peso_kg"] == 0.3
 
 
-def test_pedido_vacio_pide_un_producto_y_se_puede_retomar(cotizado):
+def test_eliminar_todo_no_permite_recuperar_un_pedido_vacio(cotizado):
     correr = cotizado("PE.ed17")
     correr("Eliminar todo")
     _, env = correr("sí")
     assert _cuerpos(env) == [main.TEXTO_COTIZACION_VACIA] and borrador.leer("PE.ed17")["lineas"] == []
-    assert borrador.leer("PE.ed17")["anteriores"][0]["total_usd"] == pytest.approx(266.45)
+    assert _ids_botones(_interactivos(env)[0]) == ["cotizar"]
+    assert not borrador.cotizaciones_emitidas(borrador.leer("PE.ed17"))
+    _, intento = correr("¿Puedo modificar mi cotización anterior?")
+    assert _cuerpos(intento) == [main.TEXTO_SIN_ANTERIORES]
+    assert _ids_botones(_interactivos(intento)[0]) == ["cotizar"]
+
+
+def test_vaciar_una_cotizacion_retomada_conserva_las_demas(turno):
+    chat = "PE.qa_historial"
+    for n, producto in enumerate(("Audífonos Sony", "Mochila", "Tablet")):
+        if n:
+            turno(chat, "Nueva cotización", [])
+        turno(chat, f"{producto}, 1 unidad, Amazon, USD 100 en total, 0,50 kg en total", [])
+    turno(chat, "Nueva cotización", [])
+    turno(chat, "Retomar cotización 2", [])
+    turno(chat, "Sí, retomar", [])
+    turno(chat, "Eliminar 1", [])
+    _, vacia = turno(chat, "Confirmar", [])
+    assert _cuerpos(vacia) == [main.TEXTO_COTIZACION_VACIA]
+    assert [c["numero"] for c in borrador.cotizaciones_emitidas(borrador.leer(chat))] == [1, 3]
+    _, historial = turno(chat, main.TEXTO_POR_OPCION["modificar"], [])
+    lista = _cuerpos(historial)[0]
+    assert "Cotización N.º 1" in lista and "Cotización N.º 3" in lista and "Mochila" not in lista
+    _, invalida = turno(chat, "2", [])
+    assert _cuerpos(invalida)[0] == lista
+    _, confirmar = turno(chat, "3", [])
+    assert "Tablet" in _cuerpos(confirmar)[0] and "¿Retomo esta cotización?" in _cuerpos(confirmar)[0]
+    _, cancelar = turno(chat, "No, dejarla", [])
+    assert _ids_botones(_interactivos(cancelar)[0]) == ["cotizar"]
+    assert not borrador.leer(chat)["lineas"]
 
 
 def test_numero_que_no_existe(cotizado):
