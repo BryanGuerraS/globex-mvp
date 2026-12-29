@@ -167,14 +167,44 @@ def test_agregar_un_prohibido_deja_la_cotizacion_como_estaba(cotizado):
 
 # ---------- 5: modificar ----------
 
-def test_modificar_muestra_la_lista_y_luego_los_elegidos(cotizado, webhook):  # noqa: F811
-    chat = "51900000902"
-    correr = cotizado(chat, apple=True)
+def test_menu_de_un_articulo_con_dos_unidades_y_cancelacion(turno, webhook):  # noqa: F811
+    chat = "PE.ed_iphone"
+    turno(chat, "iPhone 16, 2 unidades, Amazon, USD 1,200 en total", [
+        _llama("calcular_cotizacion", {"productos": [
+            {"producto": "iPhone 16", "cantidad": 2, "tienda": "Amazon", "precio_unitario_usd": 600}]})])
+    antes = borrador.leer(chat)
     cliente, _, enviados = webhook
-    _post_firmado(cliente, _payload(chat, "wamid.mo1", _boton("modificar", "Modificar o eliminar")))
+    _post_firmado(cliente, _payload(chat, "wamid.ed_iphone", _boton("modificar", "Modificar cotización")))
+    assert _textos(enviados)[-1] == (
+        "¡Claro! 😊 Este es el artículo de tu cotización actual.\n\n"
+        "1. iPhone 16, 2 unidades, Amazon\n\n"
+        "¿Qué te gustaría cambiar?\n\n"
+        "*Puedes escribir:*\n"
+        "• «Modificar 1»\n• «Eliminar 1»\n• «Agregar más productos»\n• «Cancelar»"
+    )
+    _, env = turno(chat, "Cancelar", [])
+    despues = borrador.leer(chat)
+    assert not despues["edicion"] and despues["lineas"] == antes["lineas"]
+    assert despues["ultima_cotizacion"] == antes["ultima_cotizacion"]
+    assert main.TEXTO_CAMBIO_CANCELADO in _cuerpos(env)[-1] and "USD 1,506.00" in _cuerpos(env)[-1]
+
+
+def test_modificar_muestra_la_lista_y_luego_los_elegidos(cotizado, webhook):  # noqa: F811
+    chat = "PE.ed_tres"
+    correr = cotizado(chat)
+    correr("Agregar más productos")
+    correr("Audífonos Apple, 2 unidades, Amazon, USD 100 por unidad, 0,3 kg por unidad",
+           [_llama("calcular_cotizacion", {"productos": [APPLE]})])
+    cliente, _, enviados = webhook
+    _post_firmado(cliente, _payload(chat, "wamid.mo1", _boton("modificar", "Modificar cotización")))
     texto = _textos(enviados)[-1]
+    assert texto.startswith("¡Claro! 😊 Estos son los artículos de tu cotización actual.\n\n1. Camiseta Nike")
     assert "3. Audífonos Apple, 2 unidades, Amazon" in texto
-    assert "«Modificar 1 y 2», «Eliminar 2» o «Agregar más productos»" in texto
+    assert "Puedes elegir uno o varios artículos." in texto
+    assert texto.endswith(
+        "*Puedes escribir:*\n"
+        "• «Modificar 1 y 2»\n• «Eliminar 1 y 2»\n• «Agregar más productos»\n• «Cancelar»"
+    )
     _, env = correr("Modificar 1 y 2")
     (texto,) = _cuerpos(env)
     assert "escribe un producto a modificar por línea" in texto
@@ -188,7 +218,8 @@ def test_modificar_muestra_la_lista_y_luego_los_elegidos(cotizado, webhook):  # 
 def test_solo_modificar_muestra_la_lista_y_luego_el_detalle(cotizado):
     correr = cotizado("PE.ed7")
     _, env = correr("Modificar")
-    assert "1. Camiseta Nike, 2 unidades, Nike" in _cuerpos(env)[-1] and "«Eliminar 2»" in _cuerpos(env)[-1]
+    assert "1. Camiseta Nike, 2 unidades, Nike" in _cuerpos(env)[-1]
+    assert "• «Modificar 1 y 2»\n• «Eliminar 1 y 2»" in _cuerpos(env)[-1]
     _, env = correr("el 2")
     assert "*2. Audífonos Sony*" in _cuerpos(env)[-1] and "Camiseta Nike" not in _cuerpos(env)[-1]
 
@@ -320,6 +351,24 @@ def test_un_numero_que_no_dijo_el_cliente_se_rechaza(cotizado):
 
 
 # ---------- 7: eliminar ----------
+
+def test_eliminar_dos_desde_el_menu_pide_confirmacion_y_permite_cancelar(cotizado):
+    chat = "PE.ed_eliminar_dos"
+    correr = cotizado(chat)
+    antes = borrador.leer(chat)
+    _, menu = correr("Modificar cotización")
+    assert "«Eliminar 1 y 2»" in _cuerpos(menu)[-1]
+    _, env = correr("Eliminar 1 y 2")
+    detalle = _cuerpos(env)[-1]
+    assert "Camiseta Nike" in detalle and "Audífonos Sony" in detalle
+    assert "Tu cotización quedaría vacía." in detalle
+    assert _ids_botones(_interactivos(env)[-1]) == ["edit_si", "edit_no"]
+    assert borrador.leer(chat)["lineas"] == antes["lineas"]
+    correr("Cancelar")
+    despues = borrador.leer(chat)
+    assert not despues["edicion"] and despues["lineas"] == antes["lineas"]
+    assert despues["ultima_cotizacion"] == antes["ultima_cotizacion"]
+
 
 def test_eliminar_confirma_y_retira_con_todos_sus_datos(cotizado):
     correr = cotizado("PE.ed14", apple=True)

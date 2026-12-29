@@ -266,7 +266,6 @@ class Agente:
         m = self.main
         return {"RESPUESTA_ERROR": m.RESPUESTA_ERROR, "TEXTO_RECUPERACION": m.TEXTO_RECUPERACION,
                 "TEXTO_CONTINUIDAD": m.TEXTO_CONTINUIDAD, "TEXTO_FORMATO_COTIZAR": m.TEXTO_FORMATO_COTIZAR,
-                "TEXTO_PESO_DESCONOCIDO": m.TEXTO_PESO_DESCONOCIDO,
                 "TEXTO_FUERA_DE_ALCANCE": m.TEXTO_FUERA_DE_ALCANCE,
                 "contar_emojis": m.contar_emojis}
 
