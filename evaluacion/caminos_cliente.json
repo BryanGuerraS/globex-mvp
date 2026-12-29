@@ -651,7 +651,8 @@
           "1. iPhone 16, 2 unidades, Amazon",
           "• «Modificar 1»\n• «Eliminar 1»\n• «Agregar más productos»\n• «Cancelar»",
           "tu cotización quedó como estaba",
-          "almacenes de Miami"
+          "dirección del flyer",
+          "GX / tu nombre y apellido"
         ]
       }
     },
@@ -702,6 +703,28 @@
           "1. Audífonos Sony, 1 unidad, Amazon\n2. iPad Air, 1 unidad, Amazon\n3. Mochila, 1 unidad, eBay"
         ],
         "no_contiene": ["Zapatillas Nike, 2 unidades, Nike"]
+      }
+    },
+    {
+      "id": "CAM-32",
+      "descripcion": "Enviar compras al almacén y resolver dudas del formulario sin repetir el flyer",
+      "acciones": [
+        {"texto": "¿Cómo mando mis paquetes?"},
+        {"texto": "¿Dónde pongo GX?"},
+        {"texto": "¿Y si la tienda me pide nombre y apellido por separado?"},
+        {"texto": "¿Y si ya compré?"}
+      ],
+      "esperado": {
+        "cotiza": false,
+        "deriva": false,
+        "contiene": [
+          "dirección del flyer",
+          "GX / tu nombre y apellido",
+          "antes o después",
+          "una sola vez",
+          "número de seguimiento"
+        ],
+        "no_contiene": ["tax free"]
       }
     }
   ]

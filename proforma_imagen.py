@@ -49,10 +49,6 @@ def _usd(valor: float) -> str:
     return f"USD {valor:,.2f}"
 
 
-def _kg(valor: float) -> str:
-    return f"{valor:g} kg"
-
-
 def _envolver(draw: ImageDraw.ImageDraw, texto: str, fuente, ancho_max: int):
     lineas, actual = [], ""
     for palabra in texto.split():
@@ -81,7 +77,7 @@ def generar_imagen_proforma(
     ahora: Optional[datetime] = None,
     peso_estimado: bool = False,
 ) -> bytes:
-    """Devuelve la proforma como PNG (bytes)."""
+    """Devuelve la proforma como PNG. Se acepta peso_estimado por compatibilidad con los emisores."""
     ahora = ahora or ahora_lima()
     valor = float(calculo["valor_producto"])
     peso = float(calculo["peso_kg"])
@@ -107,7 +103,8 @@ def generar_imagen_proforma(
     if productos:
         filas = [(_nombre(i, p), _usd(p["valor"])) for i, p in enumerate(productos, 1)]
     else:
-        filas = [("Producto" + (f" × {cantidad}" if cantidad > 1 else ""), _usd(valor))]
+        unico = {"producto": (producto or "").strip() or "Producto", "cantidad": cantidad}
+        filas = [(_nombre(1, unico), _usd(valor))]
     filas += [
         ("TAX de la tienda", _usd(tax)),
         ("Flete", _usd(flete)),
@@ -117,13 +114,15 @@ def generar_imagen_proforma(
 
     f_marca, f_sub = _fuente(44, negrita=True), _fuente(24)
     f_etiqueta, f_texto = _fuente(21), _fuente(30)
-    f_texto_neg = _fuente(30, negrita=True)
     f_total_et, f_total = _fuente(28, negrita=True), _fuente(58, negrita=True)
     f_nota = _fuente(20)
 
     medidor = ImageDraw.Draw(Image.new("RGB", (1, 1)))
     nota_lineas = _envolver(medidor, NOTA, f_nota, ANCHO - 2 * MARGEN)
-    alto = 838 + ALTO_FILA * len(filas) + 34 * len(nota_lineas)
+    inicio_desglose = 452
+    inicio_total = inicio_desglose + ALTO_FILA * len(filas) + 10
+    inicio_nota = inicio_total + 186
+    alto = inicio_nota + 34 * len(nota_lineas) + 42
 
     img = Image.new("RGB", (ANCHO, alto), BLANCO)
     d = ImageDraw.Draw(img)
@@ -155,21 +154,9 @@ def generar_imagen_proforma(
     d.text((x0, y), nombre_cliente or "—", font=f_texto, fill=TEXTO)
     d.text((x1, y), "24 horas", font=f_texto, fill=TEXTO, anchor="ra")
 
-    # Producto
-    y += 74
-    d.rounded_rectangle([x0, y, x1, y + 120], radius=18, fill=(250, 250, 250), outline=BORDE, width=2)
-    d.text((x0 + 32, y + 22), "PRODUCTO", font=f_etiqueta, fill=TEXTO_SUAVE)
-    nombre_producto = (producto or "Producto declarado").strip()
-    nombre_producto = nombre_producto[:1].upper() + nombre_producto[1:]
-    peso_txt = f"~{_kg(peso)} (estimado)" if peso_estimado else _kg(peso)
-    ancho_producto = (x1 - 32) - (x0 + 32) - d.textlength(peso_txt, font=f_texto) - 40
-    while d.textlength(nombre_producto, font=f_texto_neg) > ancho_producto and len(nombre_producto) > 4:
-        nombre_producto = nombre_producto[:-2].rstrip() + "…"
-    d.text((x0 + 32, y + 56), nombre_producto, font=f_texto_neg, fill=TEXTO)
-    d.text((x1 - 32, y + 56), peso_txt, font=f_texto, fill=TEXTO, anchor="ra")
-
-    # Desglose
-    y += 164
+    # El desglose identifica cada artículo una sola vez, justo debajo de los datos de la proforma.
+    y = inicio_desglose
+    d.line([x0, y - 32, x1, y - 32], fill=BORDE, width=2)
     for concepto, monto in filas:
         d.text((x0, y), concepto, font=f_texto, fill=TEXTO)
         d.text((x1, y), monto, font=f_texto, fill=TEXTO, anchor="ra")
@@ -177,13 +164,13 @@ def generar_imagen_proforma(
         d.line([x0, y - 18, x1, y - 18], fill=BORDE, width=2)
 
     # Total
-    y += 10
+    y = inicio_total
     d.rounded_rectangle([x0, y, x1, y + 140], radius=22, fill=TOTAL_FONDO)
     d.text((x0 + 36, y + 70), "TOTAL ESTIMADO", font=f_total_et, fill=TOTAL, anchor="lm")
     d.text((x1 - 36, y + 70), _usd(total), font=f_total, fill=TOTAL, anchor="rm")
 
     # Nota
-    y += 186
+    y = inicio_nota
     for linea in nota_lineas:
         d.text((x0, y), linea, font=f_nota, fill=TEXTO_SUAVE)
         y += 34

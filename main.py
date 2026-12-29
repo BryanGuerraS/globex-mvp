@@ -239,6 +239,7 @@ REGLAS DE DISEÑO CONVERSACIONAL (MOBILE-FIRST):
 3. PREGUNTAS GENERALES (FAQs):
    Si preguntan "¿qué es Globex?", "¿qué hacen?" o quién eres tú, usa 'consultar_faq_comercial' con tema 'que_es_globex' (no derives).
    Si preguntan por dirección de Miami, plazos de entrega, entregas en Lima (recojo en oficina, delivery), envíos a provincias o agencias, cómo funciona o formas de pago, usa 'consultar_faq_comercial'.
+   Si la consulta es sobre cómo enviar compras al almacén de Miami, usa el tema 'direccion_miami'. Tras el flyer, interpreta dudas breves con el contexto anterior y usa 'buscar_faq' para el campo concreto (nombre con GX, barra, suite, ZIP o facturación). Si olvidó GX, busca 'olvidé poner GX'. No repitas toda la dirección ni confirmes recepción o correcciones.
    ENVÍOS A PROVINCIAS: una pregunta general ("¿envían a Arequipa?", "¿trabajan con Olva?", "¿cuánto cuesta a provincia?") se responde con 'consultar_faq_comercial' tema 'provincias', sin pedir datos. Solo si el cliente dice que quiere enviar SU pedido a una provincia o da datos del destinatario, llama a 'registrar_envio_provincia' con lo que dijo (nombre del destinatario, DNI, destino, empresa de transporte, agencia) y pide solo lo que te diga que falta; con los datos completos, el sistema deriva al asesor. Si menciona otra empresa de transporte (Olva, Marvisur, etc.), NO digas que solo se trabaja con Shalom: el asesor coordina esa empresa y puede avanzar con la cotización preliminar del courier. No le preguntes si quiere que lo derives por eso, ni apliques las tarifas de Shalom a otra empresa. Si el destinatario da un nombre y un solo apellido, guárdalo y continúa: el sistema te indica si pedir el segundo apellido (una sola vez y opcional). Acepta nombres y apellidos compuestos; si corrige el nombre, actualízalo sin perder los demás datos.
    Si preguntan si un producto CONCRETO cumple una regla (si su cantidad está dentro del máximo, si nuevo cumple, figuras de colección, si la receta basta), llama a 'consultar_regla_producto' con el producto y la cantidad que dijo: el código responde sí o no. Si preguntan las reglas en general, usa 'consultar_faq_comercial' con tema 'reglas_productos'. Si preguntan la tarifa del flete por kg, el peso mínimo o qué peso se cobra, usa tema 'tarifas' (SOLO el flete aéreo y el desaduanaje de Globex). La tarifa de traslado a una agencia Shalom según el peso (S/ 12, 20, 30) es tema 'provincias'. Si la pregunta es puntual y no la responde la FAQ general (dónde ver el TAX real en el correo de compra, dirección de facturación de la tarjeta, si el transporte de Shalom se paga al recoger, cuántos trackings informar), usa 'buscar_faq' en vez de 'consultar_faq_comercial'. No respondas "no tengo ese dato" para estos temas.
    Los datos de Globex (direcciones, oficinas, agencias, horarios, socios, plazos) SOLO salen de 'consultar_faq_comercial'.
@@ -907,7 +908,11 @@ FLYER_SHALOM = os.path.join(_CARPETA_FLYERS, "flyer_shalom_datos_agencia.jpg")
 # La dirección y las tarifas se envían a solicitud. El texto completo queda de respaldo si falla la imagen.
 FLYERS = {
     # Al continuar la compra o preguntar la dirección: es cuando la escribe en la tienda
-    "direccion_miami": ("flyer_direccion_miami.jpg", "¡Claro! 😊 Toma nota de estos datos para que puedas realizar tu compra en tu tienda favorita y tu pedido llegue a nuestros almacenes de Miami."),
+    "direccion_miami": (
+        "flyer_direccion_miami.jpg",
+        "¡Claro! 😊 Al comprar en la tienda, copia la dirección del flyer en *Dirección de envío* (Shipping address).\n\n"
+        "En *Nombre del destinatario*, recuerda escribir *GX / tu nombre y apellido*. Así identificamos tu paquete en Miami.",
+    ),
     # Al preguntar por envíos a provincia: tarifas de un vistazo. El flyer con los datos de la agencia
     # (FLYER_SHALOM) va después, cuando ya pide enviar su pedido.
     "tarifas_provincia": ("flyer_shalom_tarifas_provincia.jpg", "📦 Tarifas de traslado a la agencia Shalom"),
@@ -2573,7 +2578,12 @@ def ejecutar_herramienta(
             texto += "\n\n" + texto_derivacion(nombre_confirmado(chat_id))
             return {"derivado": True}, con_pedido_de_nombre(texto, chat_id)
         if not estado.get("menu"):
-            estado["menu"] = BOTONES_POST_FAQ
+            # Mantener las dos acciones de Miami al aclarar un campo del formulario.
+            sobre_miami = len(ids) == 1 and ids[0] in faq_globex.CAMPOS_MIAMI
+            if ids == ["KB-olvido_gx"] or (sobre_miami and estado.get("tras_miami")):
+                estado["menu"] = BOTONES_MIAMI
+            else:
+                estado["menu"] = BOTONES_POST_FAQ
         return {"respondido": True}, texto
 
     # SEGUIMIENTO
@@ -2873,16 +2883,21 @@ async def _procesar_turno(
     inicio_turno = len(history)
     nombre = nombre_para_saludo(chat_id, sender_name)
     # El nombre y el pedido vigente (borrador) van en el system prompt de este turno
-    extra = (f"\n\nEl cliente se llama {nombre}." if nombre else "") + borrador.bloque_para_llm(borrador.leer(chat_id))
+    vigente = borrador.leer(chat_id) or {}
+    extra = (f"\n\nEl cliente se llama {nombre}." if nombre else "") + borrador.bloque_para_llm(vigente)
     if extra:
         history[0] = {"role": "system", "content": SYSTEM_PROMPT + extra}
     previas_del_bot = [m["content"] for m in history[:-1] if m.get("role") == "assistant"]
+    ultimo = previas_del_bot[-1] if previas_del_bot else ""
+    entrega_peru = bool(vigente.get("envio_provincia") or TEXTO_COMPRA_PROVINCIA in ultimo
+                        or TEXTO_PREGUNTA_ENTREGA in ultimo or KB_GLOBEX["entrega_lima"]["contenido"] in ultimo)
     estado = {
         "resultado_calculo": None,
         "pesos_referenciales": [],
         "nombre": nombre,
         "primer_contacto": not previas_del_bot,
         "previas_del_bot": previas_del_bot,
+        "tras_miami": texto_para_registro("", BOTONES_MIAMI).strip() in ultimo,
         "menu": None,
     }
     textos_cliente = [
@@ -2905,11 +2920,18 @@ async def _procesar_turno(
         directa = (atender_compra(chat_id, texto_consolidado, estado)
                    or atender_edicion(chat_id, texto_consolidado, textos_cliente, estado)
                    or atender_formato(chat_id, pedido if con_plazos else texto_consolidado, textos_cliente, estado))
+        ficha = None if directa else faq_globex.consulta_miami(
+            texto_consolidado, estado["tras_miami"], entrega_peru=entrega_peru)
+        if ficha:
+            argumentos = json.dumps({"ids": [ficha]})
+            directa = ejecutar_herramienta("enviar_faq", argumentos, chat_id, texto_consolidado, textos_cliente, estado)
+            medidor.registrar_herramienta("enviar_faq", argumentos, directa[0])
+        elif directa:
+            medidor.registrar_herramienta("edicion_directa", json.dumps({"mensaje": texto_consolidado[:80]},
+                                                                        ensure_ascii=False), directa[0])
         if directa:
             bot_reply = directa[1]
             medidor.tipo_respuesta = next((t for c, t in _TIPO_POR_RESULTADO.items() if c in directa[0]), "edicion")
-            medidor.registrar_herramienta("edicion_directa", json.dumps({"mensaje": texto_consolidado[:80]},
-                                                                        ensure_ascii=False), directa[0])
 
         for ronda in range(0 if directa else MAX_RONDAS_HERRAMIENTAS):
             inicio_llm = time.perf_counter()
@@ -3864,6 +3886,7 @@ async def api_chat(payload: ChatPruebaPayload, x_groq_key: str = Header(None, al
     «Modificar cotización» muestra los artículos numerados. Cada número identifica una línea de la cotización.
     Con varias líneas puedes enviar «Modificar 1 y 2» o «Eliminar 1 y 2». «Cancelar» conserva la cotización.
     «Agregar más productos» muestra un solo ejemplo y permite enviar varios productos, uno por línea.
+    «Datos del almacén en Miami» indica dónde copiar la dirección de envío y cómo identificar al destinatario con GX.
     """
     if not x_groq_key or not x_groq_key.strip():
         raise HTTPException(status_code=401, detail="Falta X-Groq-Key: usa tu propia key de Groq")
