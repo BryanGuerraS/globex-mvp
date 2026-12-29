@@ -1,8 +1,12 @@
 /* El acceso conserva los colores de Globex aunque Streamlit cambie de tema. */
-[data-testid="stAppViewContainer"] { background:#f5f4f7; }
+[data-testid="stAppViewContainer"] {
+  background:#f5f4f7;
+  background:light-dark(#f5f4f7,#19151f);
+}
 [data-testid="stMainBlockContainer"] {
   max-width:1070px;
-  padding:clamp(3.75rem,10vh,8rem) 1rem 3rem;
+  /* Reserva espacio para las barras de Streamlit Cloud. */
+  padding:clamp(68px,10vh,8rem) 1rem 68px;
 }
 .st-key-acceso_globex {
   --tinta:#2d1c43;
@@ -11,7 +15,6 @@
   color-scheme:light;
   overflow:hidden;
   border-radius:24px;
-  background:#fff;
   color:var(--tinta);
   box-shadow:0 16px 56px #2d1c4315;
 }
@@ -19,6 +22,7 @@
 .st-key-acceso_globex [data-testid="stColumn"] {
   align-self:stretch;
   margin:0;
+  background:#fff;
   padding:clamp(24px,4.5vw,64px);
 }
 .st-key-acceso_globex [data-testid="stColumn"] > [data-testid="stVerticalBlock"] {
@@ -111,8 +115,17 @@
 .st-key-acceso_globex [data-testid="stAlertContentError"] :is(p,span) { color:#941f32; }
 
 @media (max-width:700px) {
-  [data-testid="stMainBlockContainer"] { padding-top:1.5rem; }
+  [data-testid="stMainBlockContainer"] { padding-top:68px; }
+  .st-key-acceso_globex [data-testid="stColumn"] { padding-block:20px; }
   .st-key-acceso_globex [data-testid="stColumn"]:first-child img { width:84px!important; }
   .st-key-acceso_globex h1 { font-size:22px; padding-top:0; }
   .st-key-acceso_globex [data-testid="stTextInputField"] { font-size:16px; }
+}
+
+@media (max-width:600px) and (max-height:760px) {
+  .st-key-acceso_globex [data-testid="stColumn"] { padding-block:16px; }
+  .st-key-acceso_globex [data-testid="stColumn"]:first-child [data-testid="stVerticalBlock"] { gap:6px; }
+  .st-key-acceso_globex [data-testid="stColumn"]:first-child img { width:62px!important; }
+  .st-key-acceso_globex [data-testid="stColumn"]:first-child h1 { font-size:19px; }
+  .st-key-acceso_globex [data-testid="stColumn"]:first-child .stMarkdown { display:none; }
 }
