@@ -52,14 +52,14 @@ def test_cotiza_con_la_key_del_amigo_y_nada_sale_a_meta(llm_del_amigo, bloquear_
     respuestas.append(_respuesta(tool_calls=[_tool_call("t1", "calcular_cotizacion",
                                                         {"valor_producto_usd": 650, "peso_kg": 2.5})]))
     r = client.post("/api/chat", headers=HEADERS,
-                    json={"sesion_id": "amigo-1", "mensaje": "Laptop de 650 dólares, 2.5 kg"})
+                    json={"sesion_id": "amigo-1", "mensaje": "Laptop, 1 unidad, USD 650 en total, 2,5 kg en total"})
     assert r.status_code == 200, r.text
     datos = r.json()
     assert keys == [("gsk_del_amigo", [])]  # su key, sin nuestras keys de respaldo
     assert datos["tipo_respuesta"] == "cotizacion" and datos["bot_activo"]
     assert datos["respuestas"][0]["tipo"] == "cotizacion" and "USD 893.92" in datos["respuestas"][0]["texto"]
     assert datos["respuestas"][1]["opciones"] == [
-        "Agregar más productos", "Modificar o eliminar", "Nueva cotización", "Continuar con la compra", "Hablar con un asesor"]
+        "Modificar cotización", "Nueva cotización", "Datos del almacén en Miami", "Hablar con un asesor"]
     assert bloquear_meta == []  # ni mensajes ni imágenes a Meta
     assert main._cliente_externo.get() is None  # el cliente del amigo no queda para otros turnos
 

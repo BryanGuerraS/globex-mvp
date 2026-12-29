@@ -10,7 +10,8 @@ def test_datos_parciales_se_anclan_al_texto():
     textos = ["Quiero traer una laptop de 650 dólares de Amazon"]
     items, total = validar_datos_parciales(
         {"productos": [{"producto": "laptop", "tienda": "Amazon", "precio_unitario_usd": 650}]}, textos)
-    assert items[0]["precio_unitario"] == 650 and items[0]["peso_kg"] is None and total is None
+    assert items[0]["precio_unitario"] == 650 and items[0]["peso_kg"] == 2.8 and total is None
+    assert items[0]["origen_peso"] == "catalogo"
     # un precio o un peso inventado se rechaza igual que al cotizar
     assert isinstance(validar_datos_parciales({"productos": [{"precio_unitario_usd": 700}]}, textos), str)
     assert isinstance(validar_datos_parciales({"productos": [{"peso_kg": 2}]}, textos), str)
@@ -28,7 +29,8 @@ def test_pendientes_por_linea():
         [{"producto": "laptop", "precio_unitario": 650, "cantidad": 1, "peso_kg": None, "tax": None},
          {"producto": None, "precio_unitario": None, "cantidad": 1, "peso_kg": 1.0, "tax": None}],
         [{}, {}], None)
-    assert datos["pendientes"] == ["laptop: peso en kg", "P2: nombre del producto", "P2: precio en USD"]
+    assert datos["pendientes"] == ["P2: nombre del producto", "P2: precio en USD"]
+    assert datos["lineas"][0]["peso_kg"] == 2.8 and datos["lineas"][0]["origen_peso"] == "catalogo"
     assert [l["id"] for l in datos["lineas"]] == ["P1", "P2"]
     # con un peso total del pedido, ya no falta el peso de cada producto
     assert borrador.construir([{"producto": "a", "precio_unitario": 5, "cantidad": 1, "peso_kg": None,
@@ -39,32 +41,30 @@ def test_api_devuelve_el_borrador_antes_de_cotizar(api):  # noqa: F811
     cliente, con_llm = api
     con_llm([
         _respuesta(tool_calls=[_tool_call("r1", "registrar_datos_pedido", {"productos": [
-            {"producto": "Laptop Lenovo", "tienda": "Amazon", "precio_unitario_usd": 650, "peso_kg": None}]})]),
-        _respuesta(content="¿Cuánto pesa aproximadamente en kg? 📦"),
+            {"producto": "Laptop Lenovo", "tienda": "Amazon", "precio_unitario_usd": None}]})]),
     ])
     r = cliente.post("/api/eval/caso", headers=KEY, json={
-        "corrida_id": "B1", "id": "REC-B1", "pregunta": "Quiero traer una laptop Lenovo de Amazon de 650 dólares"}).json()
+        "corrida_id": "B1", "id": "REC-B1", "pregunta": "Laptop Lenovo, 1 unidad, Amazon"}).json()
     datos = r["datos_recopilados"]
-    assert datos["productos"][0]["precio"] == 650.0 and datos["productos"][0]["peso"] is None
+    assert datos["productos"][0]["precio"] is None and datos["productos"][0]["peso"] == 2.8
     assert datos["productos"][0]["tax_estado"] == "tax_free"  # Amazon con la dirección de Globex (18/12)
-    assert datos["pendientes"] == ["Laptop Lenovo: peso en kg"] and datos["cotizacion_aceptada"] is False
+    assert datos["pendientes"] == ["Laptop Lenovo: precio en USD"] and datos["cotizacion_aceptada"] is False
     texto = r["resumen_caso"]["texto"]
-    assert "*Pedido (sin cotizar):* Laptop Lenovo (Amazon) 1 × USD 650.00" in texto
-    assert "Pedir Laptop Lenovo: peso en kg" in texto and r["resumen_caso"]["campos_faltantes"] == []
+    assert "*Pedido (sin cotizar):* Laptop Lenovo (Amazon), 2.8 kg (estimado de catálogo)" in texto
+    assert "Pedir Laptop Lenovo: precio en USD" in texto and r["resumen_caso"]["campos_faltantes"] == []
 
 
-def test_cotizacion_rechazada_guarda_lo_valido(api):  # noqa: F811
+def test_cotizacion_sin_peso_conserva_el_precio_y_estima_por_familia(api):  # noqa: F811
     cliente, con_llm = api
     con_llm([
         _respuesta(tool_calls=[_tool_call("c1", "calcular_cotizacion", {"productos": [
             {"producto": "zapatillas", "precio_unitario_usd": 120, "peso_kg": None}]})]),
-        _respuesta(content="¿Cuánto pesa aproximadamente en kg? 📦"),
     ])
     r = cliente.post("/api/eval/caso", headers=KEY, json={
-        "corrida_id": "B2", "id": "REC-B2", "pregunta": "Unas zapatillas de 120 dólares"}).json()
+        "corrida_id": "B2", "id": "REC-B2", "pregunta": "Zapatillas, 1 unidad, USD 120"}).json()
     datos = r["datos_recopilados"]
-    assert datos["productos"][0]["precio"] == 120.0 and datos["cotizacion_aceptada"] is False
-    assert "peso" in datos["error_cotizacion"]
+    assert datos["productos"][0]["precio"] == 120.0 and datos["cotizacion_aceptada"] is True
+    assert datos["productos"][0]["peso"] == 1.5 and not datos["pendientes"]
 
 
 def test_cotizacion_aceptada_guarda_total_y_estado_del_tax(api):  # noqa: F811

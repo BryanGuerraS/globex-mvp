@@ -154,9 +154,14 @@ def test_buscar_pdf_devuelve_el_mas_reciente():
 
 
 def test_descarga_pdf_requiere_key_y_funciona():
-    h = pdf_generator.id_archivo_chat("51900000004")
+    chat = "PE.proforma.archivo"
+    url = f"/api/download-pdf/{chat}"
+    h = pdf_generator.id_archivo_chat(chat)
     _crear_pdf_vacio(f"Proforma_Globex_{h}_20260101_120000.pdf")
-    assert client.get("/api/download-pdf/51900000004").status_code == 401
-    r = client.get("/api/download-pdf/51900000004", headers=API_OK)
+    assert client.get(url).status_code == 401
+    assert client.get(url, headers=API_OK).status_code == 404
+    main.registrar_mensaje_entrante(chat, "QA", "Mochila, 1 unidad, Amazon, USD 60 en total, 1 kg")
+    main.registrar_mensaje_saliente(chat, "bot", "Proforma", {"peso_kg": 1, "costo_total": 78})
+    r = client.get(url, headers=API_OK)
     assert r.status_code == 200
-    assert "51900000004" not in r.headers.get("content-disposition", "")
+    assert chat not in r.headers.get("content-disposition", "")

@@ -8,13 +8,13 @@ import main
 from tests.test_tool_calling import _respuesta, _tool_call
 from tests.test_ux import _boton, _ids_botones, _interactivos, _payload, _post_firmado, _textos, turno, webhook  # noqa: F401
 
-NIKE = {"producto": "Camiseta Nike", "tienda": "Nike.com", "precio_unitario_usd": 30, "cantidad": 2, "peso_kg": 0.8,
+NIKE = {"producto": "Camiseta Nike", "tienda": "Nike", "precio_unitario_usd": 30, "cantidad": 2, "peso_kg": 0.8,
         "tax_tienda_usd": 20}
 SONY = {"producto": "Audífonos Sony", "tienda": "Amazon", "precio_unitario_usd": 120, "cantidad": 1, "peso_kg": 0.25,
         "sin_tax": True}
 APPLE = {"producto": "Audífonos Apple", "tienda": "Amazon", "precio_unitario_usd": 100, "cantidad": 2, "peso_kg": 0.6}
-PEDIDO = ("Camiseta Nike, Nike.com, 2 unidades, USD 30 y 0,4 kg por unidad, TAX total USD 20\n"
-          "Audífonos Sony, Amazon, 1 unidad, USD 120 en total, 0,25 kg, sin TAX")
+PEDIDO = ("Camiseta Nike, 2 unidades, Nike, USD 30 por unidad, 0,4 kg por unidad, TAX total USD 20\n"
+          "Audífonos Sony, 1 unidad, Amazon, USD 120 en total, 0,25 kg, sin TAX")
 
 
 def _llama(nombre, args, id_="t1"):
@@ -41,7 +41,7 @@ def _cuerpos(enviados):
     return _textos(enviados) + [p["interactive"]["body"]["text"] for p in _interactivos(enviados)]
 
 
-# ---------- 1 y 3: ejemplo del formato y menú de cinco opciones ----------
+# ---------- 1 y 3: ejemplo del formato y menú de cuatro opciones ----------
 
 def test_el_ejemplo_del_formato_se_cotiza_bien(cotizado):
     cotizado("PE.ed1")
@@ -59,11 +59,11 @@ def test_peso_por_unidad_aunque_el_llm_pase_el_de_una(turno):  # noqa: F811
 
 
 @pytest.mark.parametrize("texto, opcion", [
-    ("1", "agregar"), ("2.", "modificar"), ("la opción 3", "cotizar_otro"), ("4", "continuar_compra"), ("5", "asesor"),
-    ("Agregar más productos", "agregar"), ("modificar o eliminar productos", "modificar"),
+    ("1", "modificar"), ("2.", "cotizar_otro"), ("la opción 3", "datos_miami"), ("4", "asesor"), ("5", None),
+    ("Agregar más productos", "agregar"), ("Modificar cotización", "modificar"),
     ("Nueva cotización", "cotizar_otro"), ("cotizar otro", "cotizar_otro"),
     ("Continuar la compra", "continuar_compra"), ("4. Continuar con la compra", "continuar_compra"),
-    ("hablar con un asesor por favor", "asesor"), ("7", None), ("2 kg", None), ("quiero 2 camisetas", None),
+    ("hablar con un asesor por favor", "asesor"), ("Almacén en Miami", "datos_miami"), ("2 kg", None), ("quiero 2 camisetas", None),
 ])
 def test_opcion_por_numero_o_nombre(texto, opcion):
     orden = [i for i, _ in main.BOTONES_POST_COTIZACION]
@@ -92,18 +92,22 @@ def test_ordenes_directas(texto, orden):
 
 def test_un_numero_solo_es_opcion_si_acaba_de_ver_el_menu(cotizado):
     correr = cotizado("PE.ed3")
-    assert main.opcion_del_mensaje("PE.ed3", "2") == "modificar"
-    _, enviados = correr("4")  # sin LLM
-    assert any("4 pasos" in t for t in _textos(enviados))
+    assert main.opcion_del_mensaje("PE.ed3", "1") == "modificar"
+    _, enviados = correr("3")  # sin LLM
+    assert len(_imagenes(enviados)) == 1
+    assert _ids_botones(_interactivos(enviados)[-1]) == ["cotizar_otro", "asesor"]
     main.registrar_mensaje_saliente("PE.ed3", "bot", "¿Cuántas unidades son?", None)
-    assert main.opcion_del_mensaje("PE.ed3", "2") is None
+    assert main.opcion_del_mensaje("PE.ed3", "1") is None
 
 
 def test_el_menu_va_numerado_y_en_lista(cotizado):
     cotizado("PE.ed4")
     menu = main.interactivo_menu("Total. ¿Qué deseas hacer ahora?", main.BOTONES_POST_COTIZACION)
-    assert "2. Modificar o eliminar productos" in menu["body"]["text"]
-    assert [f["id"] for f in menu["action"]["sections"][0]["rows"]][-1] == "asesor"
+    assert "1. Modificar cotización" in menu["body"]["text"]
+    assert "3. Datos del almacén en Miami" in menu["body"]["text"]
+    filas = menu["action"]["sections"][0]["rows"]
+    assert [f["id"] for f in filas] == ["modificar", "cotizar_otro", "datos_miami", "asesor"]
+    assert filas[2]["title"] == "Almacén en Miami"
 
 
 # ---------- 4: agregar ----------
@@ -114,18 +118,19 @@ def test_agregar_conserva_los_productos_y_sus_datos(cotizado, webhook):  # noqa:
     antes = _lineas(chat)
     cliente, _, enviados = webhook
     _post_firmado(cliente, _payload(chat, "wamid.ag1", _boton("agregar", "Agregar más productos")))
-    assert _textos(enviados)[-1] == main.TEXTO_FORMATO_COTIZAR
+    assert _textos(enviados)[-1] == main.TEXTO_FORMATO_AGREGAR
+    assert "tax" not in main.TEXTO_FORMATO_AGREGAR.lower()
     # El LLM pasa solo el nuevo: los otros siguen iguales, con su TAX de USD 20
-    _, env = correr("Audífonos Apple, Amazon, 2 unidades, USD 100 y 0,3 kg por unidad",
+    _, env = correr("Audífonos Apple, 2 unidades, Amazon, USD 100 por unidad, 0,3 kg por unidad",
                     [_llama("calcular_cotizacion", {"productos": [APPLE]})])
     l = _lineas(chat)
     assert list(l) == ["Camiseta Nike", "Audífonos Sony", "Audífonos Apple"]
     assert l["Camiseta Nike"] == antes["Camiseta Nike"] and l["Audífonos Sony"] == antes["Audífonos Sony"]
     (imagen,) = [p for p in env if p.get("type") == "image"]
-    assert "Agregué Audífonos Apple, Amazon, 2 unidades" in imagen["image"]["caption"]
+    assert "Agregué Audífonos Apple, 2 unidades, Amazon" in imagen["image"]["caption"]
     assert main.contar_emojis(imagen["image"]["caption"]) <= main.MAX_EMOJIS_POR_MENSAJE
     assert _ids_botones(_interactivos(env)[-1])[-1] == "asesor"
-    assert main.TEXTO_TAX_FREE not in _textos(env)  # el aviso va una vez por pedido
+    assert all("tax free" not in t.lower() for t in _cuerpos(env) + _imagenes(env))
 
 
 def test_agregar_aunque_el_llm_repita_los_anteriores_con_errores(cotizado):
@@ -141,7 +146,7 @@ def test_agregar_uno_que_ya_esta_pregunta_una_vez(cotizado, respuesta, cantidad)
     correr = cotizado(chat)
     main.borrador.fijar(chat, edicion={"modo": "agregar", "respaldo": {
         k: borrador.leer(chat).get(k) for k in ("lineas", "peso_total_kg", "ultima_cotizacion", "pendientes")}})
-    _, env = correr("Camiseta Nike, Nike.com, 2 unidades, USD 30 y 0,4 kg por unidad, TAX total USD 20",
+    _, env = correr("Camiseta Nike, 2 unidades, Nike, USD 30 por unidad, 0,4 kg por unidad, TAX total USD 20",
                     [_llama("calcular_cotizacion", {"productos": [NIKE]})])
     assert "¿Quieres agregar 2 más o dejar 2 en total?" in _cuerpos(env)[-1]
     correr(respuesta)
@@ -168,22 +173,24 @@ def test_modificar_muestra_la_lista_y_luego_los_elegidos(cotizado, webhook):  # 
     cliente, _, enviados = webhook
     _post_firmado(cliente, _payload(chat, "wamid.mo1", _boton("modificar", "Modificar o eliminar")))
     texto = _textos(enviados)[-1]
-    assert "3. Audífonos Apple, Amazon, 2 unidades" in texto and "«Modificar 1 y 2» o «Eliminar 3»" in texto
+    assert "3. Audífonos Apple, 2 unidades, Amazon" in texto
+    assert "«Modificar 1 y 2», «Eliminar 2» o «Agregar más productos»" in texto
     _, env = correr("Modificar 1 y 2")
     (texto,) = _cuerpos(env)
-    assert "Elegiste estos 2 productos" in texto
-    assert "1. Camiseta Nike, Nike.com, 2 unidades, USD 30.00 y 0.4 kg por unidad, TAX total USD 20.00" in texto
-    assert "2. Audífonos Sony, Amazon, 1 unidad, USD 120.00, 0.25 kg, tax free" in texto and "Apple" not in texto
+    assert "escribe un producto a modificar por línea" in texto
+    assert "*1. Camiseta Nike*\nTienda: Nike\nCantidad: 2 unidades\nPrecio: USD 30.00 por unidad\nPeso: 0,80 kg en total" in texto
+    assert "*2. Audífonos Sony*\nTienda: Amazon\nCantidad: 1 unidad\nPrecio: USD 120.00\nPeso: 0,25 kg" in texto
+    assert "tax free" not in texto.lower() and "Apple" not in texto
     _, env = correr("no entiendo")
-    assert "Vamos paso a paso" in _cuerpos(env)[-1]
+    assert "un producto por línea" in _cuerpos(env)[-1]
 
 
-def test_solo_modificar_pregunta_cuales_con_su_detalle(cotizado):
+def test_solo_modificar_muestra_la_lista_y_luego_el_detalle(cotizado):
     correr = cotizado("PE.ed7")
     _, env = correr("Modificar")
-    assert _cuerpos(env)[-1].startswith("¿Qué productos deseas cambiar?") and "0.4 kg por unidad" in _cuerpos(env)[-1]
+    assert "1. Camiseta Nike, 2 unidades, Nike" in _cuerpos(env)[-1] and "«Eliminar 2»" in _cuerpos(env)[-1]
     _, env = correr("el 2")
-    assert "Elegiste este producto" in _cuerpos(env)[-1] and "Audífonos Sony" in _cuerpos(env)[-1]
+    assert "*2. Audífonos Sony*" in _cuerpos(env)[-1] and "Camiseta Nike" not in _cuerpos(env)[-1]
 
 
 def test_modificar_dos_a_la_vez_como_en_el_documento(cotizado):
@@ -222,14 +229,15 @@ def test_si_el_tax_cambio_lo_toma_o_lo_estima(cotizado, respuestas, tax):
     assert nike["tax"] == tax and nike["cantidad"] == 5 and nike["peso_kg"] == 2.0
 
 
-def test_total_dicho_se_confirma_y_no_se_multiplica(turno):  # noqa: F811
+def test_editar_cantidad_conserva_precio_unitario_y_peso_total(turno):  # noqa: F811
     turno("PE.ed9", "3 polos de Zara, USD 60 en total, 0.9 kg en total", [_llama("calcular_cotizacion", {"productos": [
         {"producto": "polos", "tienda": "Zara", "precio_unitario_usd": 20, "cantidad": 3, "peso_kg": 0.9}]})])
     linea = _lineas("PE.ed9")["polos"]
     assert (linea["base_precio"], linea["base_peso"]) == ("total", "total")
     _, env = turno("PE.ed9", "ahora son 4", [_llama("editar_pedido", {"cambios": [{"numero": 1, "cantidad": 4}]})])
-    texto = _cuerpos(env)[-1]
-    assert "El precio total de polos (4 unidades): USD 60.00" in texto and "El peso total" in texto
+    linea = _lineas("PE.ed9")["polos"]
+    assert (linea["cantidad"], linea["precio_unitario_usd"], linea["peso_kg"]) == (4, 20, 0.9)
+    assert len(_imagenes(env)) == 1 and main.obtener_chat("PE.ed9")["cotizacion_total"] == pytest.approx(103.6)
 
 
 def test_cambiar_de_tienda_recalcula_solo_su_tax(turno):  # noqa: F811
@@ -273,13 +281,12 @@ def test_corregir_la_tienda_con_datos_parciales_no_pierde_la_cotizacion(turno): 
     assert main.obtener_chat("PE.ed27")["cotizacion_total"] == pytest.approx(390.0)
 
 
-def test_no_sabe_el_peso(turno):  # noqa: F811
-    turno("PE.ed25", "un juego de ollas de Target de USD 90", [_llama("registrar_datos_pedido", {"productos": [
-        {"producto": "juego de ollas", "tienda": "Target", "precio_unitario_usd": 90}]})])
-    _, env = turno("PE.ed25", "no sé cuánto pesa", [])
-    assert _textos(env) == [main.TEXTO_PESO_DESCONOCIDO]
-    _, env = turno("PE.ed25", "no lo sé, no lo encuentro", [])
-    assert _cuerpos(env) == [main.TEXTO_PESO_CON_ASESOR] and _ids_botones(_interactivos(env)[0]) == ["asesor"]
+def test_sin_peso_cotiza_con_el_catalogo_sin_derivar(turno):  # noqa: F811
+    _, env = turno("PE.ed25", "Juego de ollas, 1 unidad, Target, USD 90", [_llama("registrar_datos_pedido", {"productos": [
+        {"producto": "Juego de ollas", "tienda": "Target", "precio_unitario_usd": 90}]})])
+    linea = _lineas("PE.ed25")["Juego de ollas"]
+    assert (linea["peso_kg"], linea["origen_peso"]) == (7, "catalogo")
+    assert len(_imagenes(env)) == 1 and main.esta_bot_activo("PE.ed25")
 
 
 def test_dos_productos_con_el_mismo_nombre_piden_el_numero(turno):  # noqa: F811
@@ -317,7 +324,10 @@ def test_un_numero_que_no_dijo_el_cliente_se_rechaza(cotizado):
 def test_eliminar_confirma_y_retira_con_todos_sus_datos(cotizado):
     correr = cotizado("PE.ed14", apple=True)
     _, env = correr("Eliminar 3")
-    assert _cuerpos(env) == ["¿Retiro Audífonos Apple (2 unidades) y conservo Camiseta Nike y Audífonos Sony?"]
+    (texto,) = _cuerpos(env)
+    assert "¿Estás seguro de que deseas eliminar este producto" in texto
+    assert "*Audífonos Apple*\nTienda: Amazon\nCantidad: 2 unidades\nPrecio: USD 100.00 por unidad" in texto
+    assert "Peso: 0,60 kg en total" in texto and "Los demás productos se mantendrán" in texto
     assert _ids_botones(_interactivos(env)[0]) == ["edit_si", "edit_no"]
     _, env = correr("Sí")
     assert list(_lineas("PE.ed14")) == ["Camiseta Nike", "Audífonos Sony"]
@@ -358,9 +368,9 @@ def test_numero_que_no_existe(cotizado):
 
 def test_nueva_cotizacion_guarda_la_anterior_y_se_retoma(cotizado):
     correr = cotizado("PE.ed19")
-    _, env = correr("3")
+    _, env = correr("2")
     assert _textos(env) == [main.TEXTO_FORMATO_COTIZAR] and borrador.leer("PE.ed19")["lineas"] == []
-    correr("Una taza de Target, USD 10, 1 kg", [_llama("calcular_cotizacion", {"productos": [
+    correr("Taza, 1 unidad, Target, USD 10 en total, 1 kg en total", [_llama("calcular_cotizacion", {"productos": [
         {"producto": "taza", "tienda": "Target", "precio_unitario_usd": 10, "peso_kg": 1}]})])
     _, env = correr("quiero volver a mi primera cotización", [_llama("retomar_cotizacion", {"numero": 1})])
     texto = _cuerpos(env)[-1]
@@ -369,12 +379,15 @@ def test_nueva_cotizacion_guarda_la_anterior_y_se_retoma(cotizado):
     b = borrador.leer("PE.ed19")
     assert [l["producto"] for l in b["lineas"]] == ["Camiseta Nike", "Audífonos Sony"] and b["numero"] == 1
     assert [c["numero"] for c in b["anteriores"]] == [2]  # la de la taza también quedó guardada
+    emitidas = borrador.cotizaciones_emitidas(b)
+    assert [c["numero"] for c in emitidas] == [1, 2]
+    assert [c["total_usd"] for c in emitidas] == pytest.approx([266.45, 28.70])
     assert main.obtener_chat("PE.ed19")["cotizacion_total"] == pytest.approx(266.45)
 
 
 def test_asesor_recibe_la_cotizacion_actualizada(cotizado):
     correr = cotizado("PE.ed20", apple=True)
-    _, env = correr("5")
+    _, env = correr("4")
     assert _textos(env)[-1].startswith(main.TEXTO_DERIVACION_COTIZACION)
     resumen = main.obtener_chat("PE.ed20")["resumen_caso"]
     assert "Audífonos Apple" in resumen and "total USD" in resumen
@@ -414,13 +427,14 @@ def _imagenes(env):
     return [p["image"]["caption"] for p in env if p.get("type") == "image"]
 
 
-def test_flyer_de_direccion_al_preguntar_y_una_sola_vez(turno):  # noqa: F811
+def test_flyer_de_direccion_una_vez_por_solicitud(turno):  # noqa: F811
     faq = [_llama("consultar_faq_comercial", {"tema": "direccion_miami"}),
            _llama("enviar_faq", {"ids": ["KB-direccion_miami"]}, "t2")]
     _, env = turno("PE.fl1", "¿cuál es la dirección en Miami?", faq)
-    assert _imagenes(env) == [main.FLYERS["direccion_miami"][1]] and env[-1]["type"] == "interactive"
+    assert len(_imagenes(env)) == 1 and env[-1]["type"] == "interactive"
     _, env = turno("PE.fl1", "¿me repites la dirección de Miami?", faq)
-    assert _imagenes(env) == [] and "7270 NW 35th Terrace" in _cuerpos(env)[-1]
+    assert len(_imagenes(env)) == 1 and all("7270 NW 35th Terrace" not in t for t in _cuerpos(env))
+    assert _ids_botones(_interactivos(env)[-1]) == ["cotizar_otro", "asesor"]
 
 
 @pytest.mark.parametrize("texto, flyers", [("¿envían a Arequipa?", 1), ("¿envían a Arequipa por Olva?", 0)])
@@ -428,7 +442,7 @@ def test_flyer_de_tarifas_solo_si_aplican(turno, texto, flyers):  # noqa: F811
     _, env = turno(f"PE.fl{flyers}x", texto, [
         _llama("consultar_faq_comercial", {"tema": "provincias"}),
         _llama("enviar_faq", {"ids": ["KB-cobertura_provincias"]}, "t2")])
-    assert "Shalom" in _cuerpos(env)[-1]
+    assert any("Shalom" in t for t in _cuerpos(env))
     assert len(_imagenes(env)) == flyers
 
 
@@ -455,7 +469,9 @@ def test_total_de_varias_unidades_no_se_multiplica(turno):  # noqa: F811
     assert (l["cantidad"], l["precio_unitario_usd"], l["base_precio"]) == (3, 20, "total")
     assert main.obtener_chat("PE.rv1")["cotizacion_total"] == pytest.approx(82.2)  # 60 + 4.20 + 9 + 9, sin cambio
     _, env = correr("ahora quiero 4 polos", [_llama("editar_pedido", {"cambios": [{"numero": 1, "cantidad": 4}]})])
-    assert "USD 60.00" in _cuerpos(env)[-1] and _lineas("PE.rv1")["polos"]["cantidad"] == 3
+    linea = _lineas("PE.rv1")["polos"]
+    assert (linea["cantidad"], linea["precio_unitario_usd"], linea["peso_kg"]) == (4, 20, 0.9)
+    assert len(_imagenes(env)) == 1 and main.obtener_chat("PE.rv1")["cotizacion_total"] == pytest.approx(103.6)
 
 
 @pytest.mark.parametrize("texto, campo, cantidad, valor", [
@@ -477,15 +493,16 @@ def test_gramos_en_una_correccion_no_son_kilos(cotizado):
 
 def test_cambiar_de_idea_mientras_agrega_no_borra_la_cotizacion(cotizado):
     correr = cotizado("PE.rv3")
-    correr("agrega una mochila de Zara de USD 50", [
-        _llama("registrar_datos_pedido", {"productos": [{"producto": "mochila", "tienda": "Zara", "precio_unitario_usd": 50}]}),
-        _respuesta(content="¿Cuánto pesa la mochila en kg? 📦")])
-    correr("mejor elimina los audífonos Sony", [_llama("editar_pedido", {"cambios": [{"numero": 2, "accion": "eliminar"}]})])
-    _, env = correr("Sí")
-    assert "me falta: mochila: peso en kg" in _cuerpos(env)[-1]
-    correr("1 kg", [_llama("calcular_cotizacion", {"productos": [
+    correr("Modificar cotización")
+    correr("Agregar más productos")
+    correr("mochila, 1 unidad, Zara, 1 kg en total")
+    correr("Eliminar 2")
+    _, env = correr("Confirmar")
+    assert "mochila" in _cuerpos(env)[-1] and "precio" in _cuerpos(env)[-1]
+    correr("USD 50", [_llama("calcular_cotizacion", {"productos": [
         {"producto": "mochila", "tienda": "Zara", "precio_unitario_usd": 50, "peso_kg": 1}]})])
-    assert set(_lineas("PE.rv3")) >= {"Camiseta Nike", "mochila"} and borrador.cotizado(borrador.leer("PE.rv3"))
+    assert [l["producto"] for l in borrador.leer("PE.rv3")["lineas"]] == ["Camiseta Nike", "mochila"]
+    assert borrador.cotizado(borrador.leer("PE.rv3"))
 
 
 def test_un_error_del_motor_no_borra_la_cotizacion(cotizado, monkeypatch):
@@ -514,8 +531,8 @@ def test_dejar_en_total_con_un_solo_peso_para_todo(turno):  # noqa: F811
 
 
 def test_se_puede_quitar_el_tax_estimado(turno):  # noqa: F811
-    turno("PE.rv6", "Zapatillas Nike de Nike.com, USD 100, 1 kg", [_llama("calcular_cotizacion", {"productos": [
-        {"producto": "Zapatillas Nike", "tienda": "Nike.com", "precio_unitario_usd": 100, "peso_kg": 1}]})])
+    turno("PE.rv6", "Zapatillas Nike de Nike, USD 100, 1 kg", [_llama("calcular_cotizacion", {"productos": [
+        {"producto": "Zapatillas Nike", "tienda": "Nike", "precio_unitario_usd": 100, "peso_kg": 1}]})])
     assert main.obtener_chat("PE.rv6")["cotizacion_total"] == pytest.approx(125)
     turno("PE.rv6", "el tax es 0", [_llama("editar_pedido", {"cambios": [{"numero": 1, "tax_usd": 0}]})])
     assert main.obtener_chat("PE.rv6")["cotizacion_total"] == pytest.approx(118)
@@ -531,8 +548,8 @@ def test_corregir_de_unidad_a_total(cotizado):
 
 def test_el_tax_y_el_peso_de_un_producto_no_pasan_al_que_se_agrega(turno):  # noqa: F811
     chat = "PE.rv8"
-    turno(chat, "2 zapatillas Nike de Nike.com, USD 100 y 0.4 kg por unidad, el precio ya incluye USD 7 de TAX",
-          [_llama("calcular_cotizacion", {"productos": [{"producto": "zapatillas Nike", "tienda": "Nike.com",
+    turno(chat, "2 zapatillas Nike de Nike, USD 100 y 0.4 kg por unidad, el precio ya incluye USD 7 de TAX",
+          [_llama("calcular_cotizacion", {"productos": [{"producto": "zapatillas Nike", "tienda": "Nike",
                                                          "precio_unitario_usd": 100, "cantidad": 2, "peso_kg": 0.8,
                                                          "sin_tax": True}]})])
     turno(chat, "agrega 2 gorras de Target, USD 20 c/u, 0.4 kg en total", [_llama("calcular_cotizacion", {"productos": [
@@ -553,9 +570,9 @@ def test_corregir_un_peso_ajusta_el_peso_total(turno):  # noqa: F811
     assert borrador.leer(chat)["peso_total_kg"] == pytest.approx(3.5)
     turno(chat, "Eliminar 1", [])
     _, env = turno(chat, "sí", [])
-    assert "¿Cuánto pesa ahora todo el pedido, en kg?" in _cuerpos(env)[-1]
-    turno(chat, "como 1800 gramos", [])
-    assert borrador.leer(chat)["peso_total_kg"] == pytest.approx(1.8) and len(_lineas(chat)) == 2
+    assert len(_imagenes(env)) == 1 and borrador.leer(chat)["peso_total_kg"] is None
+    lineas = _lineas(chat)
+    assert [(l["peso_kg"], l["origen_peso"]) for l in lineas.values()] == [(0.25, "catalogo"), (1.5, "cliente")]
 
 
 @pytest.mark.parametrize("respuesta, cantidad", [("sí pero deja 1", 2), ("ok no", 2), ("sí", None)])
@@ -584,7 +601,7 @@ def test_dijo_que_cambio_y_corrige_otra_cosa_se_le_vuelve_a_pedir(cotizado):
     correr = cotizado("PE.rv11")
     correr("que sean 5 camisetas", [_llama("editar_pedido", {"cambios": [{"numero": 1, "cantidad": 5}]})])
     correr("No, cambió")
-    _, env = correr("mejor también cambia el precio a 25", [_llama("editar_pedido", {"cambios": [{"numero": 1, "precio_usd": 25}]})])
+    _, env = correr("mejor también cambia el precio a 25 por unidad", [_llama("editar_pedido", {"cambios": [{"numero": 1, "precio_usd": 25}]})])
     assert "¿Cuál es ahora el tax de Camiseta Nike" in _cuerpos(env)[-1]
     correr("60 dólares")
     nike = _lineas("PE.rv11")["Camiseta Nike"]
@@ -594,10 +611,9 @@ def test_dijo_que_cambio_y_corrige_otra_cosa_se_le_vuelve_a_pedir(cotizado):
 def test_agregar_otro_igual_en_singular_y_en_dos_turnos(cotizado):
     correr = cotizado("PE.rv12")
     correr("Agregar más productos")
-    correr("otro audifono sony de amazon, 120 dolares", [
-        _llama("registrar_datos_pedido", {"productos": [{"producto": "Audífonos Sony", "tienda": "Amazon", "precio_unitario_usd": 120}]}),
-        _respuesta(content="¿Cuánto pesa en kg? 📦")])
-    correr("0.25 kg", [_llama("calcular_cotizacion", {"productos": [
+    correr("otro audifono sony de amazon, 0,25 kg", [
+        _llama("registrar_datos_pedido", {"productos": [{"producto": "Audífonos Sony", "tienda": "Amazon", "peso_kg": 0.25}]})])
+    correr("USD 120", [_llama("calcular_cotizacion", {"productos": [
         {"producto": "Audífonos Sony", "tienda": "Amazon", "precio_unitario_usd": 120, "peso_kg": 0.25}]})])
     assert _lineas("PE.rv12")["Audífonos Sony"]["cantidad"] == 2
 
@@ -681,7 +697,9 @@ def test_llamada_de_edicion_fuera_del_esquema_se_aprovecha(cotizado):
     assert llamada.name == "editar_pedido"
     correr = cotizado("PE.rv18")
     _, env = correr("ya no quiero los sony", [_llama("editar_pedido", json.loads(llamada.arguments))])
-    assert _cuerpos(env) == ["¿Retiro Audífonos Sony (1 unidad) y conservo Camiseta Nike?"]
+    (texto,) = _cuerpos(env)
+    assert "¿Estás seguro de que deseas eliminar este producto" in texto
+    assert "*Audífonos Sony*" in texto and "Camiseta Nike" not in texto
 
 
 @pytest.mark.parametrize("cambio", [
@@ -691,7 +709,9 @@ def test_eliminar_aunque_el_llm_no_lo_marque(cotizado, cambio):
     chat = f"PE.rv19{len(str(cambio))}"
     correr = cotizado(chat)
     _, env = correr("al final ya no voy a llevar los audífonos esos", [_llama("editar_pedido", {"cambios": [cambio]})])
-    assert _cuerpos(env) == ["¿Retiro Audífonos Sony (1 unidad) y conservo Camiseta Nike?"]
+    (texto,) = _cuerpos(env)
+    assert "¿Estás seguro de que deseas eliminar este producto" in texto
+    assert "*Audífonos Sony*" in texto and "Camiseta Nike" not in texto
     assert len(_lineas(chat)) == 2  # sin confirmar, no se quita nada
 
 
@@ -734,7 +754,7 @@ def test_sin_tax_vale_solo_para_el_producto_que_lo_dice(turno, texto):  # noqa: 
 def test_continuar_la_compra_pide_entrega_y_nombre_y_deriva(cotizado):
     chat = "PE.cp1"
     correr = cotizado(chat)
-    _, env = correr("4")
+    _, env = correr("Continuar con la compra")
     assert _ids_botones(_interactivos(env)[-1]) == ["ent_recojo", "ent_delivery", "ent_provincia"]
     assert "7270 NW 35th Terrace" in _cuerpos(env)[-1] and main.esta_bot_activo(chat)  # todavía no pasa al asesor
     _, env = correr("Recojo en Lima")
@@ -761,7 +781,7 @@ def test_continuar_la_compra_con_el_nombre_ya_dicho_no_lo_repite(cotizado):
 def test_continuar_la_compra_a_provincia(cotizado):
     chat = "PE.cp3"
     correr = cotizado(chat)
-    correr("4")
+    correr("Continuar con la compra")
     _, env = correr("Envío a provincia")
     assert _cuerpos(env) == [main.TEXTO_COMPRA_PROVINCIA] and "Shalom" in _imagenes(env)[0]
     _, env = correr("María Quispe Mamani, 45678912, 987654321, Arequipa", [_llama("registrar_envio_provincia", {
@@ -774,7 +794,7 @@ def test_continuar_la_compra_a_provincia(cotizado):
 
 def test_pregunta_durante_la_compra_vuelve_a_ofrecer_la_entrega(cotizado):
     correr = cotizado("PE.cp4")
-    correr("4")
+    correr("Continuar con la compra")
     _, env = correr("¿cuánto demora?", [_llama("consultar_faq_comercial", {"tema": "plazos_entrega"})])
     assert _ids_botones(_interactivos(env)[-1])[0] == "ent_recojo"
     assert main.TEXTO_PREGUNTA_ENTREGA in _cuerpos(env)[-1]
@@ -782,7 +802,7 @@ def test_pregunta_durante_la_compra_vuelve_a_ofrecer_la_entrega(cotizado):
 
 def test_volver_a_modificar_durante_la_compra(cotizado):
     correr = cotizado("PE.cp5", apple=True)
-    correr("4")
+    correr("Continuar con la compra")
     correr("Eliminar 3")
     correr("sí")
     b = borrador.leer("PE.cp5")
