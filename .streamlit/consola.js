@@ -3,7 +3,7 @@ export default function consola({parentElement, data: d, setTriggerValue}) {
     if (!root || !d) return
     const $ = selector => root.querySelector(selector)
     const s = root.globex ??= {
-        filters: {q:'', estado:'', asesor:'', servicio:'', periodo:'', desde:'', hasta:''},
+        filters: {q:'', estado:'', periodo:'', desde:'', hasta:''},
         drafts: new Map(), search:'', kpi:'', order:'prioridad', graph:'Estados',
         modal:'', lastSelected:null, pending:null, info:!d.movil && innerWidth >= 1200
     }
@@ -63,14 +63,12 @@ export default function consola({parentElement, data: d, setTriggerValue}) {
     const dateMinus = n=>new Date(Date.parse(d.hoy+'T12:00:00Z')-n*86400000).toISOString().slice(0,10)
     const inPeriod = date=>!f.periodo || (f.periodo==='rango'?(!f.desde||date>=f.desde)&&(!f.hasta||date<=f.hasta):date>=dateMinus(+f.periodo-1)&&date<=d.hoy)
     const filtered = d.filas.filter(c=>(!f.estado||f.estado===c.estado||f.estado===c.grupo)
-        &&(!f.asesor||f.asesor===(c.asesor||'-'))&&(!f.servicio||f.servicio===c.servicio)
         &&(!f.q||norm(c.nombre+' '+c.id).includes(norm(f.q.trim())))
         &&(!f.periodo||c.dias?.some(inPeriod)))
     const visible = filtered.filter(c=>has(c,s.kpi))
     if (s.order==='recientes') visible.sort((a,b)=>b.hora.localeCompare(a.hora))
     if (s.order==='nombre') visible.sort((a,b)=>a.nombre.localeCompare(b.nombre,'es'))
     const current = mobile&&!s.abiertoMovil ? null : visible.find(c=>c.id===d.seleccion)
-    const services = [...new Set(d.filas.map(c=>c.servicio))].sort()
     const owners = [...new Set([...d.asesores,...d.filas.map(c=>c.asesor).filter(Boolean)])]
     const status = c=>`<span class="badge ${flags[c.grupo]}">${groups[c.grupo]}</span>`
     const alert = c=>has(c,'compra')?'<span class="buyer">Quiere comprar</span>':''
@@ -80,8 +78,6 @@ export default function consola({parentElement, data: d, setTriggerValue}) {
             <div class="buscador">${icon('buscar')}<input id="buscar" type="search" data-key="q" value="${e(f.q)}" placeholder="Buscar nombre o ID" aria-label="Buscar nombre o ID"></div>
             ${!list?select('periodo','Periodo',[['1','Hoy'],['7','Últimos 7 días'],['14','Últimos 14 días'],['30','Últimos 30 días'],['rango','Rango personalizado']],f.periodo,'Todo el historial'):''}
             ${select('estado','Estado',[['Atendido por Bot','Globix'],['Listo para Asesor','Requiere asesor'],['espera','Pendiente de asesor'],['humano','En atención'],['Cerrado','Cerrado']],f.estado,'Todos los estados')}
-            ${select('asesor','Asesor',[['-','Sin asignar'],...owners],f.asesor,'Todos los asesores')}
-            ${select('servicio','Servicio',services,f.servicio,'Todos los servicios')}
             ${active!=='panel'?select('orden','Orden',[['prioridad','Prioridad'],['recientes','Recientes'],['nombre','Nombre']],s.order):''}
             ${!list&&f.periodo==='rango'?`<input type="date" data-key="desde" aria-label="Desde" max="${e(f.hasta||d.hoy)}" value="${e(f.desde)}"><input type="date" data-key="hasta" aria-label="Hasta" min="${e(f.desde)}" max="${d.hoy}" value="${e(f.hasta)}">`:''}
             ${Object.values(f).some(Boolean)?button('limpiar','Limpiar filtros','cerrar','limpiar'):''}
@@ -288,11 +284,6 @@ export default function consola({parentElement, data: d, setTriggerValue}) {
             <small>${e(sub)}</small></button>`
         }).join('')
         const states=[['bot','Globix',palette[0]],['humano','En atención',palette[3]],['espera','Pendientes',palette[1]],['cerrado','Cerrados','#a3afc6']].map(([id,l,col])=>[id,l,filtered.filter(c=>c.grupo===id&&c.dias).length,col])
-        const advisors=[...owners,'-'].map(name=>{
-            const cases=filtered.filter(c=>has(c,'derivados')&&(c.asesor||'-')===name)
-            return {name,qty:cases.length,wait:cases.filter(c=>has(c,'espera')).length}
-        }).filter(row=>row.qty).sort((a,b)=>b.qty-a.qty)
-        const max=Math.max(...advisors.map(c=>c.qty),1)
         const priority=filtered.filter(c=>has(c,'espera')||has(c,'demora')||has(c,'compra')&&c.pendiente)
         priority.sort((a,b)=>Number(has(b,'compra'))-Number(has(a,'compra'))||Number(!!b.pendiente)-Number(!!a.pendiente)||(b.min||0)-(a.min||0))
         return `<div class="board" data-scroll="panel">
@@ -303,19 +294,13 @@ export default function consola({parentElement, data: d, setTriggerValue}) {
            <div class="paper">${trend(series)}</div>
            <div class="paper">${biHeader('Estado de la atención','Distribución de las conversaciones')}${ring(states,filtered.length,'Chats')}</div>
           </section>
-          <section class="bi-row bottom ${d.admin?'':'solo'}">
-          ${d.admin?`<div class="paper load">${biHeader('Carga por asesor','Casos derivados sin cerrar')}
-          <div class="legend">${dot(palette[3])}En atención ${dot(palette[1])}Pendientes</div><div class="team">
-          ${advisors.map(({name,qty,wait})=>`<button class="team-row" data-act="owner" data-value="${e(name)}" title="${qty-wait} en atención · ${wait} pendientes">
-             <span class="avatar">${name==='-'?'—':initials(name)}</span><b>${name==='-'?'Sin asignar':e(name)}</b>
-             <span class="track"><i style="width:${100*(qty-wait)/max}%"></i><i style="width:${100*wait/max}%"></i></span><strong>${qty}</strong></button>`).join('')||empty('No hay casos derivados.')}</div></div>`:''}
-          <div class="paper urgent">
+          <section class="paper urgent">
           ${biHeader('Atención prioritaria','Primero las compras pendientes, luego las mayores esperas',button('kpi','Ver '+priority.length+' casos','arrow','go-cases','prioridad'))}
           <div class="urgent-row labels"><span>Cliente</span><span>Motivo</span><span>Asesor</span><span>Espera</span></div>
           ${priority.slice(0,5).map(c=>`<button class="urgent-row" data-act="abrir" data-value="${e(c.id)}"><b><i class="sign"></i>${e(c.nombre)}</b>
             <span>${alert(c)||`<span class="reason">${e(c.motivo||'Sin respuesta')}</span>`}</span><span>${e(c.asesor||'Sin asignar')}</span>
             <span class="${c.min>45?'red':''}" title="Desde el último mensaje del cliente">${elapsed(c)}</span>${icon('arrow')}</button>`).join('')||empty('Todo al día. No hay casos prioritarios.')}
-          </div></section>
+          </section>
           <div class="foot">Se cuenta cada chat una vez en el periodo. Las curvas muestran los días con mensajes del cliente y el estado actual de esos chats. Los importes son cotizaciones registradas.</div>
         </div>`
     }
@@ -555,10 +540,13 @@ export default function consola({parentElement, data: d, setTriggerValue}) {
         if(a==='salir'||a==='actualizar'||a==='volver'){emit(a);return}
         if(a==='abrir'){s.abiertoMovil=true;s.modal='';emit('abrir','',{id:v});return}
         if(a==='kpi'){s.page=1;s.kpi=v==='total'?'':v;navigate('tabla');return}
-        if(a==='grupo'||a==='owner'||a==='dia'){
-            if(a==='dia'){f.periodo='rango';f.desde=f.hasta=v}
-            else { const k=a==='grupo'?'estado':'asesor';f[k]=f[k]===v?'':v }
-            if(a==='dia')navigate('tabla');else localChange();return
+        if(a==='grupo'){
+            f.estado=f.estado===v?'':v
+            localChange();return
+        }
+        if(a==='dia'){
+            f.periodo='rango';f.desde=f.hasta=v
+            navigate('tabla');return
         }
         if(a==='limpiar'||a==='quitar'){
             if(a==='limpiar')Object.keys(f).forEach(k=>f[k]='')
