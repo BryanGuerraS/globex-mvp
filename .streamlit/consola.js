@@ -131,13 +131,19 @@ export default function consola({parentElement, data: d, setTriggerValue}) {
         if (detail.error) return empty('No se pudo cargar el historial. Vuelve a actualizar.')
         return detail.historial.map((m,i)=>!s.search||norm(m.texto).includes(norm(s.search))?bubble(m,i):'').join('')||empty(s.search?'No hay mensajes que coincidan.':'Sin mensajes todavía.')
     }
+    function botonAtencion(c, enMenu=false){
+        const clase=enMenu?'':'primary'
+        if(c.estado==='Cerrado') return button('estado','Reabrir',enMenu?'bandeja':'',clase,'Listo para Asesor')
+        if(c.bot||c.asesor!==d.usuario) return button('tomar','Atender yo',enMenu?'asesor':'',clase)
+        return button('estado','Devolver al bot',enMenu?'bandeja':'','','Atendido por Bot')
+    }
     function conversation(c){
         if(!c||detail?.id!==c.id) return `<section class="conversation"><div class="empty">${icon('bandeja')}<h2>Selecciona una conversación</h2><p>Abre un contacto de la bandeja para revisar su caso.</p></div></section>`
         return `<section class="conversation"><div class="chat-view"><header class="chat-header">
           <span class="menu-movil">${ib('volver','Bandeja','atras')}</span>
           <span class="avatar">${initials(c.nombre)}</span><div class="contact"><strong>${e(c.nombre)}</strong><small>ID ${e(c.id)}</small></div>
           <span class="estado">${status(c)}</span>
-          ${c.estado==='Cerrado'?button('estado','Reabrir','','primary','Listo para Asesor'):c.bot||c.asesor!==d.usuario?button('tomar','Atender yo','','primary'):button('estado','Devolver al bot','','','Atendido por Bot')}
+          ${botonAtencion(c)}
           ${ib('lupa','Buscar en mensajes','buscar')}${ib('info','Caso y acciones','info')}${ib('acciones','Más acciones','more')}</header>
           ${s.lupa?`<input type="search" id="lupa" placeholder="Buscar en los mensajes" aria-label="Buscar en los mensajes" value="${e(s.search)}">`:''}
           <div class="messages" data-scroll="mensajes">${history()}</div>
@@ -423,8 +429,8 @@ export default function consola({parentElement, data: d, setTriggerValue}) {
         }else if(!c){return ''}
         else if(tipo==='acciones'){
             title='Acciones del caso'
-            content=`<div class="acciones">${button('info','Caso y acciones','info')}
-              ${!c.bot?button('estado','Devolver al bot','bandeja','','Atendido por Bot'):''}
+            content=`<div class="acciones">${botonAtencion(c,true)}
+              ${button('info','Caso y acciones','info')}
               ${c.estado!=='Cerrado'?button('estado','Finalizar conversación','fin','','Cerrado'):''}
               ${button('aviso','Enviar recordatorio','reloj')}${button('fallo','Reportar error de Globix','info')}</div>`
         }else if(form){
