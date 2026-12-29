@@ -168,7 +168,7 @@ def test_proforma_png_valida():
 
     png = generar_imagen_proforma(GlobexPricingEngine.calcular(45, 0.4), "Zapatillas", "Rashan Pérez", "PE.2347274009375408")
     img = Image.open(io.BytesIO(png))
-    assert img.format == "PNG" and img.width == 1080 and img.height > 1200
+    assert img.format == "PNG" and img.width == 1080 and 1080 <= img.height < 1200
     assert codigo_proforma("PE.2347274009375408").endswith("-5408")
 
 

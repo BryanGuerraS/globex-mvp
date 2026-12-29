@@ -12,7 +12,7 @@ KB_GLOBEX = {
     "direccion_miami": {
         "titulo": "Plantilla de Dirección de Casillero en Miami (F21)",
         "contenido": (
-            "📍 *Dirección de nuestro almacén en Miami:*\n\n"
+            "📍 Para que tu compra llegue a nuestro almacén en Miami, ingresa estos datos en *Dirección de envío* de la tienda.\n\n"
             "• *Nombre (obligatorio):* GX / tu nombre y apellido\n"
             "• *Address Line 1:* 7270 NW 35th Terrace\n"
             "• *Address Line 2:* Suite 101\n"
@@ -22,6 +22,20 @@ KB_GLOBEX = {
             "• *Phone:* +1 (786) 628-8807\n"
             "• *Country:* United States\n\n"
             "⚠️ *Importante:* pon GX junto a tu nombre y apellido reales. No necesitas un código personal."
+        ),
+    },
+    "olvido_gx": {
+        "titulo": "Olvidé poner GX en mi compra",
+        "contenido": (
+            "Si la tienda aún te permite editar el envío, agrega *GX* junto a tu nombre y apellido. "
+            "Si ya no puedes cambiarlo, elige *Hablar con un asesor* y comparte el número de seguimiento si lo tienes."
+        ),
+    },
+    "despues_compra_miami": {
+        "titulo": "Ya compré con la dirección de Miami",
+        "contenido": (
+            "Cuando la tienda envíe tu compra, compártenos por aquí el *número de seguimiento* (tracking). "
+            "Si recibes varios, envíanos cada uno e indícanos a qué productos corresponde."
         ),
     },
     "plazos_entrega": {
@@ -71,7 +85,7 @@ KB_GLOBEX = {
         "titulo": "Cómo Funciona el Servicio de Importación (F01 / F02)",
         "contenido": (
             "📦 *Cómo importar con Globex en 4 pasos:*\n"
-            "1. Compras en tu tienda favorita de USA (Amazon, eBay, etc.) usando la dirección de nuestro almacén en Miami, con *GX* junto a tu nombre.\n"
+            "1. En tu tienda de EE. UU., usa la dirección de nuestro almacén de Miami como *dirección de envío*. En el campo del destinatario escribe *GX / tu nombre y apellido*.\n"
             "2. Nos compartes tu código de tracking de la tienda.\n"
             "3. Recibimos tu paquete en Miami y lo transportamos en vuelo a Perú.\n"
             "4. Te notificamos a su llegada, liquidas el flete y te lo entregamos en tu casa o agencia."

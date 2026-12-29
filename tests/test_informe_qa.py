@@ -185,6 +185,8 @@ def test_importe_coincide_en_imagen_pdf_menu_y_consola(turno, monkeypatch):
     monkeypatch.setattr(pdf_generator, "Table", conceptos)
     _, enviados = turno(chat, MENSAJE_SONY, [_cotizar(SONY)])
     _verificar_total(chat, enviados, 138)
+    assert "PRODUCTO" not in dibujado and not any("(estimado)" in t for t in dibujado)
+    assert sum("Audífonos Sony" in t for t in dibujado) == 1
     assert "TAX de la tienda" in dibujado and "USD 0.00" in dibujado and "USD 138.00" in dibujado
     assert ["TAX de la tienda", "USD 0.00"] in filas and ["TOTAL", "USD 138.00"] in filas
     assert "Te envío adjunto tu cotización referencial" in _contenido(enviados)
@@ -326,9 +328,31 @@ def test_flyer_miami_sin_entrega_ni_derivacion(turno):
     assert _ids_botones(_interactivos(envios)[-1]) == ["cotizar_otro", "asesor"]
     botones = _interactivos(envios)[-1]["interactive"]["action"]["buttons"]
     assert [b["reply"]["title"] for b in botones] == ["Nueva cotización", "Hablar con un asesor"]
-    assert "almacenes de Miami" in _contenido(envios)
-    assert not any(t in _contenido(envios).lower() for t in ("tax free", "gx /", "vuelos", "recibirás"))
+    assert [p["type"] for p in envios if "type" in p] == ["image", "interactive"]
+    leyenda = _contenido(envios)
+    assert all(t in leyenda for t in ("dirección del flyer", "Dirección de envío", "Nombre del destinatario",
+                                      "GX / tu nombre y apellido", "Miami"))
+    assert not any(t in leyenda.lower() for t in ("tax free", "suite 101", "vuelos", "recibirás"))
     assert main.esta_bot_activo(chat) and not borrador.leer(chat).get("compra")
+
+
+def test_miami_por_escrito_y_dudas_sobre_gx(turno):
+    chat = "PE.qa_miami_dudas"
+    _, envios = turno(chat, "¿Cómo envío mis paquetes a su almacén de Miami?", [])
+    assert [p["type"] for p in envios if "type" in p] == ["image", "interactive"]
+    assert "GX / tu nombre y apellido" in _contenido(envios)
+    for pregunta, esperado in (
+        ("¿Qué es GX?", "identificar tu paquete"),
+        ("¿Y si no acepta la barra?", "GX Ana Pérez"),
+        ("Ya compré y olvidé poner GX", "Hablar con un asesor"),
+    ):
+        _, envios = turno(chat, pregunta, [])
+        assert [p["type"] for p in envios if "type" in p] == ["interactive"]
+        assert esperado in _contenido(envios)
+        assert _ids_botones(_interactivos(envios)[0]) == ["cotizar_otro", "asesor"]
+    assert main.esta_bot_activo(chat)
+    assert not main.faq_globex.consulta_miami("¿Cómo envío mi paquete a Arequipa?", True)
+    assert not main.faq_globex.consulta_miami("¿Y si no lo puse?")
 
 
 def test_provincias_envia_un_flyer_y_cinco_datos(turno):
@@ -341,6 +365,10 @@ def test_provincias_envia_un_flyer_y_cinco_datos(turno):
     assert all(t in texto for t in ("Nombre y apellidos", "Número de DNI", "Provincia o ciudad",
                                     "Empresa de transporte (Shalom", "Agencia de recojo (si la conoce)"))
     assert "S/" not in texto and _ids_botones(_interactivos(envios)[-1]) == ["cotizar"]
+    _, siguientes = turno("PE.qa_provincias", "Quiero enviar mi pedido", [
+        _llamada("registrar_envio_provincia"), _respuesta(content="¿A qué ciudad lo enviamos?")])
+    assert "¿A qué ciudad lo enviamos?" in _contenido(siguientes)
+    assert "Miami" not in _contenido(siguientes)
 
 
 def test_peso_real_sustituye_a_la_estimacion_sin_volver_a_multiplicarlo(turno):

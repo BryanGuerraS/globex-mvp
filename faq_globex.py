@@ -15,7 +15,7 @@ import re
 import unicodedata
 from collections import Counter
 from functools import lru_cache
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 CARPETA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "conocimiento")
 ARCHIVO_RESPUESTAS = os.path.join(CARPETA, "respuestas_globex_132.txt")
@@ -52,7 +52,9 @@ NUNCA_DERIVA = {"G029", "G032", "G116", "G117", "G119", "G120", "G121",
 
 # Palabras con que los clientes preguntan por cada FAQ del menú (para que la búsqueda las encuentre)
 PALABRAS_KB = {
-    "direccion_miami": "dirección de Miami casillero dónde envío address line suite zip GX nombre",
+    "direccion_miami": "dirección de Miami casillero dónde envío cómo mando mis paquetes compras al almacén shipping address",
+    "olvido_gx": "olvidé poner GX ya compré sin GX no puse GX me faltó agregarlo cómo corregir el destinatario",
+    "despues_compra_miami": "ya hice mi compra ya compré y ahora qué sigue qué hago después de comprar en la tienda",
     "plazos_entrega": "cuánto demora cuántos días tarda en llegar plazo de entrega",
     "entrega_lima": "recojo en Lima oficina delivery domicilio dónde recojo horario",
     "cobertura_provincias": "envían a provincias Arequipa Trujillo Cusco Piura Chiclayo Olva Shalom agencia",
@@ -70,6 +72,63 @@ PALABRAS_KB = {
 def _normalizar(texto: str) -> str:
     sin_tildes = unicodedata.normalize("NFKD", (texto or "").lower())
     return "".join(c for c in sin_tildes if not unicodedata.combining(c))
+
+
+# Consultas de la dirección del almacén que mantienen los botones de Miami.
+CAMPOS_MIAMI = {
+    "G002", "G003", "G004", "G005", "G006", "G007", "G008", "G035", "G036", "G039", "G040",
+    "G041", "G042", "G043", "G044", "G045", "G046", "G047", "G048", "G049", "G050", "G051",
+    "G052", "G053", "KB-despues_compra_miami",
+}
+
+
+def consulta_miami(texto: str, tras_flyer: bool = False, *, entrega_peru: bool = False) -> Optional[str]:
+    """Atajos a las FAQ para una sola pregunta. Las consultas mixtas siguen el flujo normal."""
+    if "\n" in texto or texto.count("?") > 1:
+        return None
+    t = re.sub(r"[^a-z0-9/]+", " ", _normalizar(texto)).strip()
+    t = re.sub(r"^(?:hola |y )| por favor$", "", t)
+    if re.fullmatch(r"(?:que direccion (?:de envio )?(?:pongo|uso|coloco|ingreso) en (?:la tienda|amazon|ebay)"
+                    r"|(?:cual es |me repites |me das )?la direccion (?:del almacen )?(?:de|en) miami)", t):
+        return "KB-direccion_miami"
+    envio = re.fullmatch(
+        r"(?:como(?: hago para| puedo| debo)?|a ?donde|donde|a que direccion|quiero|necesito) "
+        r"(?:(?:les|te) )?(?:envio|mando|enviar(?:les)?|mandar(?:les)?) "
+        r"(?:(?:mis?|los?|las?|el|un|una) )?(?:paquetes?|compras?|pedidos?|productos?)"
+        r"(?P<destino> a (?:miami|globex|(?:su |sus |los |el )?almacen(?:es)?(?: (?:de|en) miami)?)"
+        r"| al almacen(?: (?:de|en) miami)?)?", t
+    )
+    # Al coordinar la entrega local, «quiero enviar mi pedido» puede referirse a la agencia.
+    if envio and (not entrega_peru or "miami" in (envio["destino"] or "")):
+        return "KB-direccion_miami"
+
+    # «¿Y si no lo puse?» solo se entiende después de hablar de la dirección.
+    if not tras_flyer and not re.search(r"\bgx\b", t):
+        return None
+    t = re.sub(r"^(?:que (?:hago|pasa) si |si )", "", t)
+    if re.fullmatch(r"(?:(?:ya )?(?:compre|hice (?:mi|la) compra) (?:y )?)?"
+                    r"(?:(?:(?:se me olvido|olvide)(?: poner| agregar| colocar)?|no puse|sin) (?:el )?gx"
+                    r"|no lo puse|(?:se me olvido|olvide) (?:ponerlo|agregarlo))"
+                    r"(?: al comprar| en mi nombre)?(?: que hago)?", t):
+        return "KB-olvido_gx"
+    if re.fullmatch(r"(?:la tienda )?no (?:me )?(?:acepta|permite|deja poner) (?:la barra|el /|/)|"
+                    r"(?:puedo (?:poner|escribir) )?(?:gx )?sin (?:la )?barra", t):
+        return "G050"
+    if re.fullmatch(r"(?:que (?:es|significa)|para que (?:es|sirve)|por que (?:poner|usar)) (?:el )?gx", t):
+        return "G046"
+    if re.fullmatch(r"(?:donde|en que campo) (?:lo pongo|(?:pongo|escribo|coloco|va) (?:el )?gx)", t):
+        return "G003"
+    if re.fullmatch(r"(?:me pide |la tienda (?:me )?pide )?(?:el )?nombre y (?:el )?apellido (?:por separado|separados)", t):
+        return "G004"
+    if t in ("ya compre", "ya compre y ahora", "ya compre que sigue", "ya hice mi compra", "ya compre que hago"):
+        return "KB-despues_compra_miami"
+    if t in ("envio o facturacion", "es de envio o facturacion", "shipping o billing", "es para facturacion"):
+        return "G044"
+    if t in ("la suite", "que es la suite", "que significa suite 101"):
+        return "G042"
+    if re.fullmatch(r"(?:que (?:pongo|va) en )?(?:la )?(?:linea|address line) [12]", t):
+        return "G002"
+    return None
 
 
 def leer_respuestas(ruta: str = ARCHIVO_RESPUESTAS) -> Dict[str, Dict]:
@@ -128,6 +187,16 @@ RESPUESTAS_ACTUALIZADAS = {
     "G002": ("En *Address line 1* (o *Dirección principal*) escribe 7270 NW 35TH TERRACE y en *Address line 2* "
              "(o *Apartamento/Suite*) coloca SUITE 101. Tu nombre no va en la suite: va en el campo del "
              "destinatario, con GX."),
+    "G003": ("En *Nombre del destinatario*, coloca *GX* una sola vez, antes o después de tu nombre y apellido "
+             "reales. Por ejemplo, *GX / Ana Pérez*."),
+    "G004": ("Si la tienda separa los campos, en *Nombre* escribe *GX* seguido de tu nombre y en *Apellido* escribe "
+             "tu apellido. Usa tus datos reales y coloca GX una sola vez."),
+    "G044": ("Usa la dirección del almacén en *Dirección de envío* (Shipping address). "
+             "En *Dirección de facturación* (Billing address) ingresa los datos que correspondan a tu medio de pago."),
+    "G046": ("*GX* nos ayuda a identificar tu paquete en el almacén de Miami. Escríbelo junto a tu nombre "
+             "y apellido reales en el campo del destinatario."),
+    "G050": ("Si la tienda no acepta la barra, puedes omitirla. Por ejemplo, *GX Ana Pérez*. "
+             "Usa tu nombre y apellido reales y conserva *GX*."),
     "G056": ("Sí. Puedes informarte antes de comprar, sin iniciar una operación ni enviar documentos. Así funciona: "
              "compras en la tienda de EE. UU. usando la dirección de nuestro almacén en Miami, la tienda entrega ahí "
              "y Globex lleva tu compra a Perú."),
@@ -146,6 +215,10 @@ RESPUESTAS_ACTUALIZADAS = {
 # Palabras de búsqueda extra: la pregunta del banco no siempre usa las mismas palabras que el cliente
 PALABRAS_EXTRA = {
     "G002": "dirección principal apartamento suite campos separados formulario traducido address line 1 line 2",
+    "G004": "nombre apellido separados first name last name dónde va GX ambos campos",
+    "G044": "shipping address billing address dirección de envío o facturación",
+    "G046": "qué significa GX para qué sirve dónde escribo GX en qué campo lo pongo",
+    "G050": "sin barra slash no acepta el símbolo caracteres especiales entre GX y mi nombre",
     "G056": "comparando tiendas aún no compro sin orden antes de pagar información cómo usar Miami",
     "G093": "tres trackings varios códigos de seguimiento paquetes divididos misma cotización",
     "G013": "otro país España Madrid Europa sin pasar por Estados Unidos trayecto desde otro país hacia Perú",
