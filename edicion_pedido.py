@@ -534,6 +534,34 @@ def productos_para_motor(lineas: List[Dict]) -> List[Dict]:
 
 
 # ---------------------------------------------------------------- Cotizaciones anteriores del chat
+def pide_retomar(texto: str) -> bool:
+    """Peticiones de historial cuando no hay productos en el pedido actual."""
+    t = _sin_cortesia(normalizar(texto))
+    t = re.sub(r"^(?:puedo|se puede|podria|como puedo|como hago para) ", "", t)
+    # Una solicitud genérica como «quiero una cotización» debe seguir el flujo de cotización nueva.
+    if t in ("modificarla", "editarla", "retomarla", "retomar", "mis cotizaciones", "la anterior", "la otra"):
+        return True
+    if not re.search(r"\b(?:retomar|recuperar|volver|regresar|modificar|editar|cambiar|anterior(?:es)?|"
+                     r"pasadas?|primera|segunda|tercera|ultima|otras?|cotizaciones|hice|\d+)\b", t):
+        return False
+    return bool(re.fullmatch(
+        r"(?:(?:volver a|regresar a|retomar|recuperar|ver|mostrar|muestrame|modificar|editar|cambiar|"
+        r"agregar productos a|cuales son|que opciones tengo para) )?"
+        r"(?:(?:la|las|mi|mis|una|alguna) )?"
+        r"(?:(?:otra|otras|anterior|anteriores|primera|segunda|tercera|ultima) )?"
+        r"cotizaci(?:on|ones)(?: anterior(?:es)?| pasada(?:s)?| que hice| (?:n o |numero |nro )?\d+)?", t)
+        or re.fullmatch(r"(?:modificar|editar|retomar|volver a|regresar a) (?:la|mi) "
+                        r"(?:otra|anterior|primera|segunda|tercera|ultima)", t))
+
+
+def numero_cotizacion(texto: str) -> Optional[int]:
+    t = normalizar(texto)
+    m = re.search(r"\bcotizacion (?:n o |numero |nro )?(\d+)\b", t)
+    if m:
+        return int(m.group(1))
+    return next((n for n, palabra in enumerate(("primera", "segunda", "tercera"), 1) if palabra in t.split()), None)
+
+
 def titulo_cotizacion(c: Dict) -> str:
     fecha = c.get("fecha") or ""
     dia = f"{fecha[8:10]}/{fecha[5:7]}, {fecha[11:16]}" if len(fecha) >= 16 else "sin fecha"
