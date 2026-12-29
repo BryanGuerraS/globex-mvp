@@ -168,12 +168,18 @@ def init_db():
         """
         )
 
+        # El cambio de tabla y columna se confirma en una sola transacción.
+        if not conn.in_transaction:
+            cursor.execute("BEGIN IMMEDIATE")
+        if cursor.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='menus_proforma'").fetchone():
+            cursor.execute("ALTER TABLE menus_proforma RENAME TO envios_pendientes")
+            cursor.execute("ALTER TABLE envios_pendientes RENAME COLUMN desglose TO datos")
         cursor.execute(
             """
-            CREATE TABLE IF NOT EXISTS menus_proforma (
+            CREATE TABLE IF NOT EXISTS envios_pendientes (
                 chat_id TEXT PRIMARY KEY,
                 wamid TEXT NOT NULL UNIQUE,
-                desglose TEXT NOT NULL,
+                datos TEXT NOT NULL,
                 reservado_hasta TIMESTAMP
             )
             """
@@ -259,7 +265,7 @@ def calcular_tiempo_relativo(dt_str: Optional[str]) -> Dict[str, str]:
 
 def registrar_mensaje_saliente(
     chat_id: str, emisor: str, texto: str, cotizacion: Optional[Dict] = None,
-    *, wamid_proforma: Optional[str] = None, desglose: str = "", menu_de: Optional[str] = None,
+    *, esperar: Optional[str] = None, pendientes: Optional[Dict] = None, anterior: Optional[str] = None,
 ):
     init_db()
     with get_connection() as conn:
@@ -274,15 +280,19 @@ def registrar_mensaje_saliente(
             (chat_id, emisor, texto, now),
         )
 
-        # Un menú que tardó en salir no debe borrar el de una proforma más reciente.
-        if menu_de:
-            cursor.execute("DELETE FROM menus_proforma WHERE chat_id = ? AND wamid = ?", (chat_id, menu_de))
+        # Una respuesta tardía no debe cancelar la secuencia nueva de otro turno.
+        if anterior:
+            vigente = cursor.execute(
+                "DELETE FROM envios_pendientes WHERE chat_id = ? AND wamid = ?", (chat_id, anterior)
+            ).rowcount
+            if not vigente:
+                return  # Ya hay otro turno. No sobrescribir su total ni su próxima respuesta.
         else:
-            cursor.execute("DELETE FROM menus_proforma WHERE chat_id = ?", (chat_id,))
-        if wamid_proforma:
+            cursor.execute("DELETE FROM envios_pendientes WHERE chat_id = ?", (chat_id,))
+        if esperar and pendientes:
             cursor.execute(
-                "INSERT INTO menus_proforma (chat_id, wamid, desglose) VALUES (?, ?, ?)",
-                (chat_id, wamid_proforma, desglose),
+                "INSERT INTO envios_pendientes (chat_id, wamid, datos) VALUES (?, ?, ?)",
+                (chat_id, esperar, json.dumps(pendientes, ensure_ascii=False)),
             )
 
         if cotizacion:
@@ -312,30 +322,30 @@ def registrar_mensaje_saliente(
         conn.commit()
 
 
-def reservar_menu_proforma(wamid: str) -> Optional[Dict]:
-    """Reserva un envío por imagen. Si el proceso se corta, otro acuse puede recuperarlo."""
+def reservar_envio_pendiente(wamid: str) -> Optional[Dict]:
+    """Reserva la continuación de un mensaje, incluso si llegan varios acuses a la vez."""
     with get_connection() as conn:
         fila = conn.execute(
-            """SELECT p.chat_id, p.desglose, c.cotizacion_total, c.bot_activo
-               FROM menus_proforma p JOIN chats c ON c.chat_id = p.chat_id
+            """SELECT p.chat_id, p.datos, c.cotizacion_total, c.bot_activo
+               FROM envios_pendientes p JOIN chats c ON c.chat_id = p.chat_id
                WHERE p.wamid = ?""",
             (wamid,),
         ).fetchone()
-        if not fila or not fila["bot_activo"]:
+        if not fila:
             return None
         momento = ahora()
         reserva = conn.execute(
-            """UPDATE menus_proforma SET reservado_hasta = ?
+            """UPDATE envios_pendientes SET reservado_hasta = ?
                WHERE wamid = ? AND (reservado_hasta IS NULL OR reservado_hasta < ?)""",
             (momento + timedelta(minutes=1), wamid, momento),
         )
         return dict(fila) if reserva.rowcount else None
 
 
-def liberar_menu_proforma(wamid: str):
-    """Si Meta no acepta el menú, permite reintentar en la siguiente confirmación."""
+def liberar_envio_pendiente(wamid: str):
+    """Si Meta rechaza el mensaje, permite reintentar en la siguiente confirmación."""
     with get_connection() as conn:
-        conn.execute("UPDATE menus_proforma SET reservado_hasta = NULL WHERE wamid = ?", (wamid,))
+        conn.execute("UPDATE envios_pendientes SET reservado_hasta = NULL WHERE wamid = ?", (wamid,))
 
 
 def actualizar_clasificacion_chat(
@@ -690,7 +700,7 @@ def registrar_mensaje_entrante(
         """,
             (id_mensaje, chat_id, texto, now),
         )
-        cursor.execute("DELETE FROM menus_proforma WHERE chat_id = ?", (chat_id,))
+        cursor.execute("DELETE FROM envios_pendientes WHERE chat_id = ?", (chat_id,))
 
         conn.commit()
     return True
