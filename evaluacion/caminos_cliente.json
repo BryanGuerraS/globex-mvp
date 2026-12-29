@@ -616,6 +616,31 @@
           "Un asesor ya tiene tu cotización"
         ]
       }
+    },
+    {
+      "id": "CAM-29",
+      "descripcion": "Cotizar envío → ejemplos separados → dos iPhone por un precio total → proforma y menú",
+      "acciones": [
+        {
+          "texto": "Hola"
+        },
+        {
+          "boton": "Cotizar envío"
+        },
+        {
+          "texto": "iPhone 16, 2 unidades, Amazon, USD 1,200 en total"
+        }
+      ],
+      "esperado": {
+        "cotiza": true,
+        "total_usd": 1506.00,
+        "deriva": false,
+        "contiene": [
+          "USD 1,200 en total\n\nAudífonos Sony",
+          "¿Qué deseas hacer ahora?",
+          "Datos del almacén en Miami"
+        ]
+      }
     }
   ]
 }

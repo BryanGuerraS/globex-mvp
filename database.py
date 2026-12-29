@@ -1,6 +1,6 @@
 import json
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 import sqlite3
 from typing import Dict, List, Optional
 from zoneinfo import ZoneInfo
@@ -168,6 +168,17 @@ def init_db():
         """
         )
 
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS menus_proforma (
+                chat_id TEXT PRIMARY KEY,
+                wamid TEXT NOT NULL UNIQUE,
+                desglose TEXT NOT NULL,
+                reservado_hasta TIMESTAMP
+            )
+            """
+        )
+
         # 3c. Valores antiguos: nombres de tipo de contacto y asesor de ejemplo
         cursor.execute("UPDATE chats SET tipo_contacto = 'Nuevo prospecto' WHERE tipo_contacto LIKE '%Prospecto Nuevo%'")
         cursor.execute("UPDATE chats SET tipo_contacto = 'Cliente recurrente' WHERE tipo_contacto LIKE '%Cliente Frecuente%'")
@@ -247,7 +258,8 @@ def calcular_tiempo_relativo(dt_str: Optional[str]) -> Dict[str, str]:
 
 
 def registrar_mensaje_saliente(
-    chat_id: str, emisor: str, texto: str, cotizacion: Optional[Dict] = None
+    chat_id: str, emisor: str, texto: str, cotizacion: Optional[Dict] = None,
+    *, wamid_proforma: Optional[str] = None, desglose: str = "", menu_de: Optional[str] = None,
 ):
     init_db()
     with get_connection() as conn:
@@ -261,6 +273,17 @@ def registrar_mensaje_saliente(
         """,
             (chat_id, emisor, texto, now),
         )
+
+        # Un menú que tardó en salir no debe borrar el de una proforma más reciente.
+        if menu_de:
+            cursor.execute("DELETE FROM menus_proforma WHERE chat_id = ? AND wamid = ?", (chat_id, menu_de))
+        else:
+            cursor.execute("DELETE FROM menus_proforma WHERE chat_id = ?", (chat_id,))
+        if wamid_proforma:
+            cursor.execute(
+                "INSERT INTO menus_proforma (chat_id, wamid, desglose) VALUES (?, ?, ?)",
+                (chat_id, wamid_proforma, desglose),
+            )
 
         if cotizacion:
             cursor.execute(
@@ -287,6 +310,32 @@ def registrar_mensaje_saliente(
             )
 
         conn.commit()
+
+
+def reservar_menu_proforma(wamid: str) -> Optional[Dict]:
+    """Reserva un envío por imagen. Si el proceso se corta, otro acuse puede recuperarlo."""
+    with get_connection() as conn:
+        fila = conn.execute(
+            """SELECT p.chat_id, p.desglose, c.cotizacion_total, c.bot_activo
+               FROM menus_proforma p JOIN chats c ON c.chat_id = p.chat_id
+               WHERE p.wamid = ?""",
+            (wamid,),
+        ).fetchone()
+        if not fila or not fila["bot_activo"]:
+            return None
+        momento = ahora()
+        reserva = conn.execute(
+            """UPDATE menus_proforma SET reservado_hasta = ?
+               WHERE wamid = ? AND (reservado_hasta IS NULL OR reservado_hasta < ?)""",
+            (momento + timedelta(minutes=1), wamid, momento),
+        )
+        return dict(fila) if reserva.rowcount else None
+
+
+def liberar_menu_proforma(wamid: str):
+    """Si Meta no acepta el menú, permite reintentar en la siguiente confirmación."""
+    with get_connection() as conn:
+        conn.execute("UPDATE menus_proforma SET reservado_hasta = NULL WHERE wamid = ?", (wamid,))
 
 
 def actualizar_clasificacion_chat(
@@ -641,6 +690,7 @@ def registrar_mensaje_entrante(
         """,
             (id_mensaje, chat_id, texto, now),
         )
+        cursor.execute("DELETE FROM menus_proforma WHERE chat_id = ?", (chat_id,))
 
         conn.commit()
     return True

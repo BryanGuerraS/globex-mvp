@@ -15,7 +15,7 @@ import tempfile
 from pathlib import Path
 import time
 import uuid
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Union
 from dotenv import load_dotenv
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request, Response
 import httpx
@@ -48,6 +48,8 @@ from database import (
     registrar_mensaje_saliente,
     obtener_revisiones,
     registrar_revision,
+    liberar_menu_proforma,
+    reservar_menu_proforma,
 )
 from guardrails import (
     SOLO_NUEVOS,
@@ -661,8 +663,8 @@ def get_or_create_history(chat_id: str) -> List[Dict[str, str]]:
 
 
 # 📤 ENVÍO DE MENSAJES VÍA META CLOUD API
-async def _post_meta(payload: Dict) -> bool:
-    """Único punto de salida hacia la Graph API (texto, botones, listas, leído)."""
+async def _post_meta(payload: Dict) -> Union[bool, str]:
+    """Devuelve el ID de WhatsApp para imágenes y un indicador de éxito para los demás envíos."""
     if not META_PHONE_NUMBER_ID or not META_ACCESS_TOKEN:
         print("⚠️ [Meta Cloud API] Faltan META_PHONE_NUMBER_ID/META_ACCESS_TOKEN; no se envía.")
         return False
@@ -675,6 +677,8 @@ async def _post_meta(payload: Dict) -> bool:
         try:
             res = await http_client.post(url, json=payload, headers=headers, timeout=10.0)
             if res.status_code == 200:
+                if payload.get("type") == "image":
+                    return res.json()["messages"][0]["id"]
                 return True
             print(f"⚠️ Error Meta API ({res.status_code}): {res.text}")
         except Exception as e:
@@ -702,7 +706,7 @@ def es_chat_prueba(chat_id) -> bool:
     return str(chat_id).startswith(PREFIJO_CHAT_PRUEBA)
 
 
-async def _enviar(to_recipient: str, contenido: Dict) -> bool:
+async def _enviar(to_recipient: str, contenido: Dict) -> Union[bool, str]:
     """Envía al ID del cliente; si Meta lo rechaza y conocemos su teléfono, reintenta con él."""
     if es_chat_prueba(to_recipient):
         # Solo se "entrega" si hay una petición a /api/chat esperando la respuesta
@@ -712,8 +716,9 @@ async def _enviar(to_recipient: str, contenido: Dict) -> bool:
         return False
     payload = _payload_base(to_recipient)
     payload.update(contenido)
-    if await _post_meta(payload):
-        return True
+    recibo = await _post_meta(payload)
+    if recibo:
+        return recibo
     if "recipient" in payload:
         chat = obtener_chat(str(to_recipient)) or {}
         if chat.get("telefono"):
@@ -758,8 +763,8 @@ async def _subir_media_meta(contenido: bytes, mime: str, nombre_archivo: str) ->
     return None
 
 
-async def send_meta_image(to_recipient: str, media_id: str, caption: str) -> bool:
-    """Envía una imagen ya subida a Meta, con leyenda."""
+async def send_meta_image(to_recipient: str, media_id: str, caption: str) -> Union[bool, str]:
+    """Envía una imagen ya subida a Meta y conserva el ID para seguir su entrega."""
     return await _enviar(to_recipient, {"type": "image", "image": {"id": media_id, "caption": caption}})
 
 
@@ -778,15 +783,14 @@ async def enviar_proforma_imagen(chat_id: str, resultado: Dict, estado: Dict) ->
     mensaje de texto de siempre.
     """
     try:
+        desglose = GlobexPricingEngine.formatear_mensaje_whatsapp(resultado)
         leyenda = LEYENDA_PROFORMA
         if estado.get("cambios"):
             leyenda = f"{texto_actualizacion(estado['cambios'])}\n\n📄 Te adjunto tu nueva cotización referencial."
             if len(leyenda) > 1024:
                 return False  # El respaldo de texto conserva el resumen completo.
         if es_chat_prueba(chat_id):  # sin imagen ni subida a Meta: se devuelve el desglose en texto
-            if not await _enviar(chat_id, {"type": "proforma", "leyenda": leyenda,
-                                           "texto": GlobexPricingEngine.formatear_mensaje_whatsapp(resultado)}):
-                return False
+            recibo = await _enviar(chat_id, {"type": "proforma", "leyenda": leyenda, "texto": desglose})
         else:
             imagen = generar_imagen_proforma(
                 resultado, estado.get("producto"), nombre_cliente_completo(chat_id), chat_id,
@@ -795,8 +799,9 @@ async def enviar_proforma_imagen(chat_id: str, resultado: Dict, estado: Dict) ->
             media_id = await _subir_media_meta(imagen, "image/png", "proforma_globex.png")
             if not media_id:
                 return False
-            if not await send_meta_image(chat_id, media_id, leyenda):
-                return False
+            recibo = await send_meta_image(chat_id, media_id, leyenda)
+        if not recibo:
+            return False
     except Exception as e:
         print(f"Error enviando la proforma como imagen: {e}")
         return False
@@ -804,15 +809,60 @@ async def enviar_proforma_imagen(chat_id: str, resultado: Dict, estado: Dict) ->
     # En la BD queda el desglose en texto (dashboard, historial del LLM y auditoría)
     texto_registro = (
         f"{leyenda}\n[Proforma enviada como imagen · {estado.get('confirmacion') or 'cotización'}]\n\n"
-        + GlobexPricingEngine.formatear_mensaje_whatsapp(resultado)
+        + desglose
     )
-    registrar_mensaje_saliente(chat_id, "bot", texto_registro, resultado)
-    await enviar_y_registrar_menu(
-        chat_id,
-        f"💰 Total estimado: *USD {resultado['costo_total']:,.2f}*\n\n{TEXTO_MENU_COTIZACION} 😊",
-        BOTONES_POST_COTIZACION,
+    wamid = recibo if isinstance(recibo, str) else None
+    if estado.get("cambios"):
+        desglose = f"{texto_actualizacion(estado['cambios'])}\n\n{desglose}"
+    registrar_mensaje_saliente(
+        chat_id, "bot", texto_registro, resultado, wamid_proforma=wamid, desglose=desglose,
     )
+    if not wamid:  # El simulador entrega la proforma localmente, sin webhook de Meta.
+        await enviar_menu_proforma(chat_id, resultado["costo_total"])
+    else:
+        # Un acuse muy rápido puede llegar mientras se espera la respuesta HTTP del envío.
+        for identificador, estado_meta in reversed(_acuses_recientes):
+            if identificador == wamid:
+                await confirmar_proforma(wamid, estado_meta)
+                break
     return True
+
+
+_acuses_recientes = deque(maxlen=128)
+
+
+async def enviar_menu_proforma(
+    chat_id: str, total: float, *, respaldo: str = "", cotizacion: Optional[Dict] = None,
+    wamid: Optional[str] = None,
+) -> bool:
+    """Si falla la imagen, el desglose y las opciones viajan en un mismo mensaje."""
+    cuerpo = respaldo or f"💰 Total estimado: *USD {total:,.2f}*\n\n{TEXTO_MENU_COTIZACION} 😊"
+    opciones = BOTONES_POST_COTIZACION
+    numerado = cuerpo_menu(cuerpo, opciones)
+    if len(numerado) <= LIMITE_CUERPO_INTERACTIVO:
+        contenido = {"type": "interactive", "interactive": interactivo_menu(cuerpo, opciones)}
+    else:
+        contenido = {"type": "text", "text": {"preview_url": False, "body": numerado}}
+    if not await _enviar(chat_id, contenido):
+        return False
+    registrar_mensaje_saliente(chat_id, "bot", texto_para_registro(cuerpo, opciones), cotizacion, menu_de=wamid)
+    return True
+
+
+async def confirmar_proforma(wamid: str, estado_meta: str):
+    """Un envío aceptado por Meta todavía puede estar en tránsito."""
+    pendiente = reservar_menu_proforma(wamid)
+    if not pendiente:
+        return
+    enviado = False
+    try:
+        enviado = await enviar_menu_proforma(
+            pendiente["chat_id"], pendiente["cotizacion_total"], wamid=wamid,
+            respaldo=pendiente["desglose"] if estado_meta == "failed" else "",
+        )
+    finally:
+        if not enviado:
+            liberar_menu_proforma(wamid)
 
 
 _CARPETA_FLYERS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "flyers")
@@ -895,7 +945,7 @@ async def enviar_flyer_shalom(chat_id: str, empresa: Optional[str]) -> bool:
         registrar_mensaje_saliente(chat_id, "bot", f"[Flyer de Shalom: datos de envío] {leyenda}", None)
         envio["flyer_enviado"] = True
         borrador.guardar(chat_id, {**actual, "lineas": actual.get("lineas", []), "envio_provincia": envio})
-    return enviado
+    return bool(enviado)
 
 
 async def marcar_leido_y_escribiendo(id_mensaje: str):
@@ -944,12 +994,12 @@ _CAMPOS_COTIZAR = (
 )
 TEXTO_FORMATO_COTIZAR = (
     "¡Claro! 😊 Para cotizar, envíame los datos de cada producto" + _CAMPOS_COTIZAR
-    + "iPhone 16, 2 unidades, Amazon, USD 1,200 en total\n"
+    + "iPhone 16, 2 unidades, Amazon, USD 1,200 en total\n\n"
     "Audífonos Sony, 2 unidades, eBay, USD 120 por unidad, 0,50 kg en total"
 )
 TEXTO_FORMATO_AGREGAR = (
     "¡Claro! 😊 Para agregar más productos a tu cotización actual, envíame los datos de los nuevos productos"
-    + _CAMPOS_COTIZAR + "iPad Air, 1 unidad, Amazon, USD 450\n"
+    + _CAMPOS_COTIZAR + "iPad Air, 1 unidad, Amazon, USD 450\n\n"
     "Zapatillas Nike, 2 unidades, Nike, USD 80 por unidad, 0,90 kg por unidad"
 )
 TEXTO_PASO_A_PASO = "Vamos paso a paso 😊 ¿Qué producto quieres traer?"
@@ -3072,8 +3122,11 @@ async def _procesar_turno(
         resultado_calculo
         and menu is BOTONES_POST_COTIZACION
         and (medidor.tipo_respuesta == "cotizacion" or set(tipos_finales) == {"faq", "cotizacion"})
-        and await enviar_proforma_imagen(chat_id, resultado_calculo, estado)
     ):
+        if not await enviar_proforma_imagen(chat_id, resultado_calculo, estado):
+            await enviar_menu_proforma(
+                chat_id, resultado_calculo["costo_total"], respaldo=bot_reply, cotizacion=resultado_calculo,
+            )
         return
 
     if not menu:
@@ -3272,7 +3325,7 @@ async def verify_meta_webhook(request: Request):
 # 🌐 2. ENDPOINT POST: RECEPCIÓN OFICIAL DE MENSAJES DE META (CON FILTRO DE FANTASMAS)
 @app.post("/meta-webhook")
 async def meta_webhook(request: Request, background_tasks: BackgroundTasks):
-    """Endpoint oficial que recibe y procesa todos los eventos de WhatsApp Cloud API."""
+    """Recibe mensajes de WhatsApp y confirma la entrega de cada proforma antes de enviar su menú."""
     cuerpo = await request.body()
     if not firma_meta_valida(
         cuerpo, request.headers.get("X-Hub-Signature-256", "")
@@ -3282,9 +3335,19 @@ async def meta_webhook(request: Request, background_tasks: BackgroundTasks):
     data = json.loads(cuerpo)
 
     try:
-        entry = data.get("entry", [])[0]
-        changes = entry.get("changes", [])[0]
-        value = changes.get("value", {})
+        value = {}
+        for entry in data.get("entry", []):
+            for cambio in entry.get("changes", []):
+                evento = cambio.get("value") or {}
+                for aviso in evento.get("statuses") or []:
+                    if not isinstance(aviso, dict):
+                        continue
+                    wamid, estado_meta = aviso.get("id"), aviso.get("status")
+                    if isinstance(wamid, str) and wamid and estado_meta in ("delivered", "read", "failed"):
+                        _acuses_recientes.append((wamid, estado_meta))
+                        background_tasks.add_task(confirmar_proforma, wamid, estado_meta)
+                if not value and evento.get("messages"):
+                    value = evento
         messages = value.get("messages", [])
 
         # Si es solo un acuse de recibo de Meta (sent/delivered/read), lo ignoramos
@@ -4033,6 +4096,7 @@ def api_limpiar_datos():
     # 1. Limpiar SQLite
     with get_connection() as conn:
         cursor = conn.cursor()
+        cursor.execute("DELETE FROM menus_proforma;")
         cursor.execute("DELETE FROM messages;")
         cursor.execute("DELETE FROM chats;")
         cursor.execute("DELETE FROM metricas_turno;")
